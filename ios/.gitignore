@@ -1,0 +1,9 @@
+# Generated from project.yml by XcodeGen.
+Nanobot.xcodeproj/
+
+# Swift Package Manager and Xcode build output.
+NanobotKit/.build/
+NanobotKit/.swiftpm/
+build/
+DerivedData/
+xcuserdata/
