@@ -5,15 +5,25 @@ The iOS app is a native SwiftUI client for nanobot's existing WebSocket gateway.
 ```bash
 brew install xcodegen              # once; Nanobot.xcodeproj is generated, not committed
 cd ios && xcodegen
-swift test --package-path NanobotKit
+swift test --package-path Packages/NanobotCore
 open Nanobot.xcodeproj
 ```
 
-To run on an iPhone, select your team under **Signing & Capabilities** for the `Nanobot` target. If the bundle identifier is already taken by another team, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` locally and regenerate.
+The app needs iOS 26 or later. To run on an iPhone, select your team under **Signing & Capabilities** for the `Nanobot` target. If the bundle identifier is already taken by another team, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` locally and regenerate.
 
 ## Source layout
 
-`NanobotKit/` is a Swift package with no UI, so its tests run on macOS with `swift test`. `InboundEvent` and `OutboundEnvelope` decode and encode the wire frames, `GatewayAPI` owns bootstrap and REST, `GatewayClient` owns the socket and reconnection, and `Transcript` groups events into display rows for history and live updates alike. `Nanobot/` is the app: `AppModel` keeps the saved gateway and routes socket events to open chats, `ChatModel` owns one chat, and `Views/` holds the SwiftUI screens. `NanobotUITests/` drives the app against a real gateway.
+Each layer is a module, and dependencies only point down the list:
+
+| Module | Package | Owns |
+| --- | --- | --- |
+| `NanobotFeatures` | `Packages/NanobotUI` | Screens and their `@Observable` stores: sign-in, chat list, chat, settings. Talks to a gateway only through the `GatewayService` port. |
+| `NanobotDesign` | `Packages/NanobotUI` | Palette, brand mark, Markdown, code blocks, the graph rail, toasts. Knows nothing about nanobot. |
+| `NanobotGateway` | `Packages/NanobotCore` | Adapters: `GatewayAPI` (bootstrap, REST), `GatewaySocket` (reconnection), `LiveGateway` (the port, correlating `attached` and `webui_response` replies), `KeychainCredentialStore`. |
+| `NanobotModel` | `Packages/NanobotCore` | The `GatewayService` and `CredentialStore` ports, sessions, and `Transcript`, which groups events into rows for history and live updates alike. `ActivityGraph` lays out tool calls the gateway ran in one batch (`batch_id`) as parallel lanes. |
+| `NanobotProtocol` | `Packages/NanobotCore` | The wire frames: `InboundEvent`, `OutboundEnvelope`, `JSONValue`. |
+
+`NanobotCore` has no UI, so its tests run on macOS with `swift test`. `Nanobot/NanobotApp.swift` is the composition root, the only code that picks the live adapters. `NanobotUITests/` drives the app against a real gateway.
 
 ## Connecting
 
@@ -29,7 +39,7 @@ While nanobot is working, sending a message adds it to the running conversation,
 
 ## Tests
 
-`NanobotKit` tests decode the shared `packages/client-events/fixtures.json`, which `tests/webui/test_notification_contract.py` proves against the gateway's real projections, so a wire change that breaks the iOS decoder fails `swift test` too. No CI job builds the app yet.
+`NanobotCore` tests decode the shared `packages/client-events/fixtures.json`, which `tests/webui/test_notification_contract.py` proves against the gateway's real projections, so a wire change that breaks the iOS decoder fails `swift test` too. No CI job builds the app yet.
 
 The UI smoke test is skipped unless a gateway is configured. It starts one chat on that gateway and sends one short prompt to its model:
 
@@ -39,4 +49,13 @@ TEST_RUNNER_NANOBOT_GATEWAY_PASSWORD=<tokenIssueSecret> \
 xcodebuild test -project Nanobot.xcodeproj -scheme Nanobot -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ```
 
-Debug builds also accept `NANOBOT_GATEWAY_URL` and `NANOBOT_GATEWAY_PASSWORD` launch environment variables (`SIMCTL_CHILD_…` with `xcrun simctl launch`) to sign in without the form; nothing is saved.
+`NanobotFeatures` tests run its stores against a fake gateway on a simulator:
+
+```bash
+cd Packages/NanobotUI && xcodebuild test -scheme NanobotUI-Package -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
+```
+
+Debug builds also accept launch environment variables (`SIMCTL_CHILD_…` with `xcrun simctl launch`); none of them save anything:
+
+- `NANOBOT_GATEWAY_URL` and `NANOBOT_GATEWAY_PASSWORD` sign in without the form.
+- `NANOBOT_DEMO=1` runs against a scripted demo gateway with sample chats, including a running one, for reviewing screens without a model. `NANOBOT_DEMO_CHAT=<id>` opens one of them (`tests`, `flaky`, `brief`).

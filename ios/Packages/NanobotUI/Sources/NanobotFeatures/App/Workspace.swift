@@ -1,0 +1,112 @@
+import Foundation
+import NanobotDesign
+import NanobotModel
+import NanobotProtocol
+import Observation
+
+/// One signed-in gateway: its connection, the chat list, and the chats open on this device.
+///
+/// The only subscriber to the gateway's events; it routes each to the stores it concerns, so
+/// ordering is the socket's order everywhere.
+@MainActor @Observable
+public final class Workspace {
+    public let gateway: any GatewayService
+    public let sessions: SessionsStore
+    public private(set) var status: ConnectionStatus
+    public private(set) var commands: [SlashCommand] = []
+    public private(set) var isCreatingChat = false
+    public var selection: String?
+    public var toast: ToastMessage?
+
+    @ObservationIgnored private var chats: [String: ChatStore] = [:]
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+
+    public init(gateway: any GatewayService) {
+        self.gateway = gateway
+        sessions = SessionsStore(gateway: gateway)
+        status = gateway.status
+        let statuses = gateway.statusUpdates()
+        let events = gateway.events()
+        tasks = [
+            Task { [weak self] in
+                for await status in statuses { self?.status = status }
+            },
+            Task { [weak self] in
+                for await event in events { self?.route(event) }
+            },
+        ]
+        gateway.connect()
+        Task { await sessions.load() }
+        Task { await loadCommands() }
+    }
+
+    public var isConnected: Bool { status == .connected }
+
+    /// The model new turns will use: the chat's last turn, else the gateway default.
+    public func modelName(for chatId: String?) -> String? {
+        chatId.flatMap { chats[$0]?.modelName } ?? gateway.defaultModelName
+    }
+
+    public func chat(for chatId: String) -> ChatStore {
+        if let chat = chats[chatId] { return chat }
+        let chat = ChatStore(chatId: chatId, gateway: gateway, commands: commands) { [weak self] message in
+            self?.toast = message
+        } onSend: { [weak self] text in
+            self?.sessions.noteSent(chatId: chatId, text: text)
+        }
+        chats[chatId] = chat
+        return chat
+    }
+
+    public func newChat() async {
+        guard !isCreatingChat else { return }
+        isCreatingChat = true
+        defer { isCreatingChat = false }
+        do {
+            let chatId = try await gateway.newChat()
+            sessions.insertNew(chatId: chatId)
+            selection = chatId
+        } catch {
+            toast = ToastMessage("Couldn't start a chat. \(error.localizedDescription)")
+        }
+    }
+
+    public func delete(_ session: SessionSummary) async {
+        do {
+            try await sessions.delete(session)
+            if selection == session.chatId { selection = nil }
+            chats[session.chatId] = nil
+        } catch {
+            toast = ToastMessage("Couldn't delete the chat. \(error.localizedDescription)")
+        }
+    }
+
+    /// Back in the foreground: reconnect if needed and catch up on what changed meanwhile.
+    public func resume() {
+        gateway.resume()
+        Task { await sessions.load() }
+    }
+
+    func close() {
+        for task in tasks { task.cancel() }
+        tasks = []
+        gateway.disconnect()
+    }
+
+    private func route(_ event: InboundEvent) {
+        if case .ready = event {
+            // A new socket: reattach open chats and refill anything missed while away.
+            for chat in chats.values { chat.reconnected() }
+            Task { await sessions.load() }
+            if commands.isEmpty { Task { await loadCommands() } }
+        }
+        sessions.handle(event)
+        if let chatId = event.chatId { chats[chatId]?.handle(event) }
+    }
+
+    private func loadCommands() async {
+        guard let commands = try? await gateway.commands() else { return }
+        self.commands = commands
+        for chat in chats.values { chat.commands = commands }
+    }
+}
