@@ -9,7 +9,14 @@ swift test --package-path Packages/NanobotCore
 open Nanobot.xcodeproj
 ```
 
-The app needs iOS 26 or later. To run on an iPhone, select your team under **Signing & Capabilities** for the `Nanobot` target. If the bundle identifier is already taken by another team, change `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml` locally and regenerate.
+The app needs iOS 26 or later. To run on an iPhone, add your Apple account under **Xcode › Settings › Accounts**, then put your team ID in `Config/Local.xcconfig`, which git ignores and `xcodegen` keeps:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+NANOBOT_BUNDLE_ID = com.example.nanobot   // only if wiki.nanobot.ios is taken by another team
+```
+
+A team picked under **Signing & Capabilities** instead lasts only until the next `xcodegen`.
 
 ## Source layout
 
