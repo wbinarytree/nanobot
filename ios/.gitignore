@@ -5,3 +5,4 @@ Packages/*/.swiftpm/
 build/
 DerivedData/
 xcuserdata/
+Config/Local.xcconfig

@@ -10,6 +10,9 @@ packages:
     path: Packages/NanobotCore
   NanobotUI:
     path: Packages/NanobotUI
+configFiles:
+  Debug: Config/Signing.xcconfig
+  Release: Config/Signing.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.2"
@@ -35,7 +38,7 @@ targets:
         product: NanobotModel
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wiki.nanobot.ios
+        PRODUCT_BUNDLE_IDENTIFIER: $(NANOBOT_BUNDLE_ID)
         PRODUCT_NAME: Nanobot
         INFOPLIST_FILE: Nanobot/Info.plist
         GENERATE_INFOPLIST_FILE: YES
@@ -57,5 +60,5 @@ targets:
       - target: Nanobot
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wiki.nanobot.ios.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: $(NANOBOT_BUNDLE_ID).uitests
         GENERATE_INFOPLIST_FILE: YES
