@@ -52,26 +52,103 @@ public struct TranscriptRow: Sendable, Equatable, Identifiable {
 ///
 /// This follows the TUI transcript (`tui/src/client/api.ts` `fetchHistory` and `app/app.ts`);
 /// the gateway remains the owner of what happened, this only decides how it is grouped.
+///
+/// A history page and the socket overlap: the gateway saves an event before sending it, so live
+/// frames that arrive after a page can repeat it. Saved events keep their `turn_seq`, so the page
+/// remembers what it covers and `represents(_:)` names the repeats. Chunks are never saved; a saved
+/// `*_end` stands for its chunks from `text_from_seq` on.
 public struct Transcript: Sendable, Equatable {
     public private(set) var rows: [TranscriptRow] = []
     public private(set) var isWorking = false
+    /// A stream ended whose start this transcript never saw, and the end did not bring its text:
+    /// a fresh history page has it.
+    public private(set) var missedText = false
+    /// Chunks of streams still open. No page holds them, so a reload must carry them over.
+    public private(set) var openChunks: [InboundEvent] = []
 
     private var nextId = 0
     private var stream: Segment?
     private var lastAnswer: Segment?
-    private var reasoningRow: Int?
+    private var reasoning: Segment?
+    private var saved = Coverage()
 
     private struct Segment: Sendable, Equatable {
         var row: Int
         var turnId: String?
+        var streamId: String?
+        /// `turn_seq` of the first chunk this transcript saw, to compare with `text_from_seq`.
+        var startSeq: Int?
+    }
+
+    private enum Phase: Sendable { case answer, reasoning }
+
+    /// What a history page holds.
+    private struct Coverage: Sendable, Equatable {
+        struct Text: Sendable, Equatable {
+            var turnId: String
+            var phase: Phase
+            var streamId: String?
+            var from: Int?
+            var through: Int
+        }
+
+        var positions: Set<TurnPosition> = []
+        var texts: [Text] = []
+        var endedTurns: Set<String> = []
+        var compactions: Set<String> = []
+
+        mutating func record(_ event: InboundEvent) {
+            if let position = event.position { positions.insert(position) }
+            switch event {
+            case .streamEnd(let end): recordText(end, phase: .answer)
+            case .reasoningEnd(let end): recordText(end, phase: .reasoning)
+            case .turnEnd(let end): if let turnId = end.turnId { endedTurns.insert(turnId) }
+            case .contextCompaction(_, let id, let phase): compactions.insert("\(id)\u{0}\(phase)")
+            default: break
+            }
+        }
+
+        private mutating func recordText(_ end: StreamEnd, phase: Phase) {
+            guard let turnId = end.turnId, let through = end.turnSeq else { return }
+            texts.append(Text(turnId: turnId, phase: phase, streamId: end.streamId, from: end.textFromSeq, through: through))
+        }
+
+        func covers(_ chunk: TextChunk, phase: Phase) -> Bool {
+            guard let turnId = chunk.turnId, let seq = chunk.turnSeq else { return false }
+            if endedTurns.contains(turnId) { return true }
+            return texts.contains {
+                $0.turnId == turnId && $0.phase == phase && $0.streamId == chunk.streamId
+                    && ($0.from ?? 0) <= seq && seq < $0.through
+            }
+        }
+
+        func covers(_ event: InboundEvent) -> Bool {
+            switch event {
+            case .delta(let chunk): return covers(chunk, phase: .answer)
+            case .reasoningDelta(let chunk): return covers(chunk, phase: .reasoning)
+            // Signs of a turn at work mean nothing once the page shows it ended.
+            case .messageAccepted(let accepted):
+                return endedTurns.contains(accepted.activeTurnId ?? accepted.turnId)
+            case .goalStatus(_, _, let turnId):
+                return turnId.map(endedTurns.contains) ?? false
+            case .contextCompaction(_, let id, let phase):
+                return compactions.contains("\(id)\u{0}\(phase)")
+            default:
+                return event.position.map(positions.contains) ?? false
+            }
+        }
     }
 
     public init() {}
 
     public init(history: [InboundEvent], activeTurnId: String? = nil) {
-        for event in history { apply(event) }
+        for event in history {
+            apply(event)
+            saved.record(event)
+        }
         isWorking = activeTurnId != nil
         if !isWorking { closeReasoning() }
+        missedText = false
     }
 
     public static func == (lhs: Transcript, rhs: Transcript) -> Bool {
@@ -97,6 +174,11 @@ public struct Transcript: Sendable, Equatable {
     /// Whether the newest output is a live stream, so a separate working indicator would repeat it.
     public var isStreamingAnswer: Bool { isWorking && stream != nil }
 
+    /// Whether the history page this transcript was built from already holds `event`.
+    public func represents(_ event: InboundEvent) -> Bool {
+        saved.covers(event)
+    }
+
     /// Show a sent prompt immediately; the gateway confirms it with `message_accepted`.
     public mutating func appendLocalUser(_ text: String, turnId: String) {
         closeTurnSegments()
@@ -105,16 +187,17 @@ public struct Transcript: Sendable, Equatable {
 
     /// Withdraw a prompt the socket never accepted, so it can return to the composer.
     public mutating func discardLocalUser(turnId: String) {
-        rows.removeAll { $0.turnId == turnId && $0.isUser }
-        // Row positions may have shifted; the next event starts fresh segments.
+        // Close segments while their row positions are still valid; the next event starts fresh ones.
         closeTurnSegments()
         lastAnswer = nil
+        rows.removeAll { $0.turnId == turnId && $0.isUser }
     }
 
     public mutating func apply(_ event: InboundEvent) {
+        trackOpenChunks(event)
         switch event {
-        case .messageAccepted:
-            isWorking = true
+        case .messageAccepted(let accepted):
+            if accepted.runsTurn { isWorking = true }
         case .userMessage(let message):
             guard !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             if let turnId = message.turnId, rows.contains(where: { $0.turnId == turnId && $0.isUser }) { return }
@@ -122,32 +205,30 @@ public struct Transcript: Sendable, Equatable {
             append(.user(message.text), turnId: message.turnId)
         case .goalStatus(_, let running, _):
             isWorking = running
-        case .delta(_, let text, let turnId):
+        case .delta(let chunk):
             isWorking = true
             closeReasoning()
-            appendAnswer(text, turnId: turnId)
+            appendAnswer(chunk)
         case .streamEnd(let end):
-            if stream == nil, let text = end.text, !text.isEmpty { appendAnswer("", turnId: end.turnId) }
-            if let current = stream, let text = end.text { rows[current.row].content = .assistant(text) }
-            if let current = stream { lastAnswer = current }
-            if end.resuming != true || end.mergeNext != true { stream = nil }
-        case .reasoningDelta(_, let text, let turnId):
+            endAnswer(end)
+        case .reasoningDelta(let chunk):
             isWorking = true
-            if let row = reasoningRow, case .reasoning(let previous, _) = rows[row].content {
-                rows[row].content = .reasoning(previous + text, isStreaming: true)
+            if let current = reasoning, case .reasoning(let previous, _) = rows[current.row].content {
+                rows[current.row].content = .reasoning(previous + chunk.text, isStreaming: true)
             } else {
-                reasoningRow = append(.reasoning(text, isStreaming: true), turnId: turnId)
+                let row = append(.reasoning(chunk.text, isStreaming: true), turnId: chunk.turnId)
+                reasoning = Segment(row: row, turnId: chunk.turnId, streamId: chunk.streamId, startSeq: chunk.turnSeq)
             }
-        case .reasoningEnd:
-            closeReasoning()
+        case .reasoningEnd(let end):
+            endReasoning(end)
         case .message(let message):
             applyMessage(message)
-        case .fileEdit(_, let edits, let turnId):
-            guard !edits.isEmpty else { return }
+        case .fileEdit(let batch):
+            guard !batch.edits.isEmpty else { return }
             if let last = rows.indices.last, case .fileEdits(let previous) = rows[last].content {
-                rows[last].content = .fileEdits(Self.merge(previous, edits))
+                rows[last].content = .fileEdits(Self.merge(previous, batch.edits))
             } else {
-                append(.fileEdits(edits), turnId: turnId)
+                append(.fileEdits(batch.edits), turnId: batch.turnId)
             }
         case .turnEnd(let end):
             if end.outcome == "failed" {
@@ -162,12 +243,68 @@ public struct Transcript: Sendable, Equatable {
                            isFailure: true), turnId: nil)
         case .contextCompaction(_, _, let phase):
             if phase == "succeeded" { append(.notice("Earlier messages were summarized to free up context", isFailure: false), turnId: nil) }
-        case .error(_, let detail, let turnId):
+        case .error(_, let detail, let turnId, _):
             append(.notice(detail ?? "The gateway rejected the request", isFailure: true), turnId: turnId)
         case .ready, .attached, .historyInvalidated, .sessionUpdated, .turnModelUpdated, .runtimeModelUpdated,
              .retryStatus, .recoveryState, .response, .unknown:
             break
         }
+    }
+
+    private mutating func trackOpenChunks(_ event: InboundEvent) {
+        switch event {
+        case .delta, .reasoningDelta:
+            openChunks.append(event)
+        case .streamEnd(let end):
+            openChunks.removeAll { if case .delta(let chunk) = $0 { chunk.turnId == end.turnId && chunk.streamId == end.streamId } else { false } }
+        case .reasoningEnd(let end):
+            openChunks.removeAll {
+                if case .reasoningDelta(let chunk) = $0 { chunk.turnId == end.turnId && chunk.streamId == end.streamId } else { false }
+            }
+        case .turnEnd(let end):
+            openChunks.removeAll { $0.position?.turnId == end.turnId }
+        default:
+            break
+        }
+    }
+
+    private mutating func endAnswer(_ end: StreamEnd) {
+        if let current = stream {
+            if let text = end.text {
+                rows[current.row].content = .assistant(text)
+            } else if Self.missedStart(of: current, before: end) {
+                missedText = true
+            }
+            lastAnswer = current
+        } else if let text = end.text, !text.isEmpty {
+            // A saved end carries the text its chunks streamed.
+            let row = append(.assistant(text), turnId: end.turnId)
+            lastAnswer = Segment(row: row, turnId: end.turnId, streamId: end.streamId)
+        } else if end.textFromSeq != nil {
+            missedText = true
+        }
+        if end.resuming != true || end.mergeNext != true { stream = nil }
+    }
+
+    private mutating func endReasoning(_ end: StreamEnd) {
+        let text = end.text.flatMap { $0.isEmpty ? nil : $0 }
+        if let current = reasoning {
+            if let text {
+                rows[current.row].content = .reasoning(text, isStreaming: false)
+            } else if Self.missedStart(of: current, before: end) {
+                missedText = true
+            }
+        } else if let text {
+            append(.reasoning(text, isStreaming: false), turnId: end.turnId)
+        } else if end.textFromSeq != nil {
+            missedText = true
+        }
+        closeReasoning()
+    }
+
+    private static func missedStart(of segment: Segment, before end: StreamEnd) -> Bool {
+        guard let from = end.textFromSeq, let start = segment.startSeq else { return false }
+        return start > from
     }
 
     private mutating func applyMessage(_ message: AgentMessage) {
@@ -196,11 +333,13 @@ public struct Transcript: Sendable, Equatable {
         stream = nil
     }
 
-    private mutating func appendAnswer(_ text: String, turnId: String?) {
-        if let current = stream, current.turnId == turnId, case .assistant(let previous) = rows[current.row].content {
-            rows[current.row].content = .assistant(previous + text)
+    private mutating func appendAnswer(_ chunk: TextChunk) {
+        if let current = stream, current.turnId == chunk.turnId, current.streamId == chunk.streamId,
+           case .assistant(let previous) = rows[current.row].content {
+            rows[current.row].content = .assistant(previous + chunk.text)
         } else {
-            stream = Segment(row: append(.assistant(text), turnId: turnId), turnId: turnId)
+            let row = append(.assistant(chunk.text), turnId: chunk.turnId)
+            stream = Segment(row: row, turnId: chunk.turnId, streamId: chunk.streamId, startSeq: chunk.turnSeq)
         }
     }
 
@@ -254,10 +393,10 @@ public struct Transcript: Sendable, Equatable {
     }
 
     private mutating func closeReasoning() {
-        if let row = reasoningRow, case .reasoning(let text, _) = rows[row].content {
-            rows[row].content = .reasoning(text, isStreaming: false)
+        if let current = reasoning, case .reasoning(let text, _) = rows[current.row].content {
+            rows[current.row].content = .reasoning(text, isStreaming: false)
         }
-        reasoningRow = nil
+        reasoning = nil
     }
 
     private mutating func closeTurnSegments() {

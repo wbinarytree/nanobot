@@ -93,8 +93,11 @@ public protocol GatewayService: AnyObject, Sendable {
     func commands() async throws -> [SlashCommand]
 
     func newChat() async throws -> String
+    /// Returns once the gateway has subscribed this socket to the chat, so a history page read
+    /// afterwards misses nothing the socket does not deliver.
     func attach(chatId: String) async throws
     func send(_ text: String, chatId: String, turnId: String) async throws
+    /// Throws if the gateway refuses or keeps the chat, e.g. because automations run in it.
     func deleteChat(_ session: SessionSummary) async throws
 }
 

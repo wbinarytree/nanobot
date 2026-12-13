@@ -6,15 +6,16 @@ import Foundation
 /// `.unknown` so a newer gateway can add events without breaking the client.
 public enum InboundEvent: Sendable, Equatable {
     case ready(chatId: String)
-    case attached(chatId: String)
-    case messageAccepted(chatId: String, turnId: String)
+    /// `requestId` echoes the `new_chat` that created the chat; an `attach` gets none.
+    case attached(chatId: String, requestId: String?)
+    case messageAccepted(MessageAccepted)
     case userMessage(UserMessage)
     case message(AgentMessage)
-    case delta(chatId: String, text: String, turnId: String?)
+    case delta(TextChunk)
     case streamEnd(StreamEnd)
-    case reasoningDelta(chatId: String, text: String, turnId: String?)
-    case reasoningEnd(chatId: String, turnId: String?)
-    case fileEdit(chatId: String, edits: [FileEdit], turnId: String?)
+    case reasoningDelta(TextChunk)
+    case reasoningEnd(StreamEnd)
+    case fileEdit(FileEdits)
     case turnEnd(TurnEnd)
     case goalStatus(chatId: String, running: Bool, turnId: String?)
     case historyInvalidated(chatId: String)
@@ -26,25 +27,43 @@ public enum InboundEvent: Sendable, Equatable {
     case retryStatus(chatId: String, state: String, errorKind: String)
     case recoveryState(chatId: String, status: String, recoveryId: String)
     case response(WebUIResponse)
-    case error(chatId: String?, detail: String?, turnId: String?)
+    case error(chatId: String?, detail: String?, turnId: String?, requestId: String?)
     case unknown(String)
 
     public var chatId: String? {
         switch self {
-        case .ready(let chatId), .attached(let chatId), .messageAccepted(let chatId, _),
-             .delta(let chatId, _, _), .reasoningDelta(let chatId, _, _), .reasoningEnd(let chatId, _),
-             .fileEdit(let chatId, _, _), .goalStatus(let chatId, _, _), .historyInvalidated(let chatId),
-             .sessionUpdated(let chatId), .turnModelUpdated(let chatId, _), .contextCompaction(let chatId, _, _),
-             .retryStatus(let chatId, _, _), .recoveryState(let chatId, _, _):
+        case .ready(let chatId), .attached(let chatId, _), .goalStatus(let chatId, _, _),
+             .historyInvalidated(let chatId), .sessionUpdated(let chatId), .turnModelUpdated(let chatId, _),
+             .contextCompaction(let chatId, _, _), .retryStatus(let chatId, _, _), .recoveryState(let chatId, _, _):
             chatId
+        case .messageAccepted(let accepted): accepted.chatId
         case .userMessage(let message): message.chatId
         case .message(let message): message.chatId
-        case .streamEnd(let end): end.chatId
+        case .delta(let chunk), .reasoningDelta(let chunk): chunk.chatId
+        case .streamEnd(let end), .reasoningEnd(let end): end.chatId
+        case .fileEdit(let edits): edits.chatId
         case .turnEnd(let end): end.chatId
         case .turnFailureNotice(let failure): failure.chatId
-        case .error(let chatId, _, _): chatId
+        case .error(let chatId, _, _, _): chatId
         case .runtimeModelUpdated, .response, .unknown: nil
         }
+    }
+
+    /// Where the gateway put this event in its turn. Saved history carries the same position as the
+    /// live frame, which is how a client tells a replayed event from a new one.
+    public var position: TurnPosition? {
+        let turnId: String?, turnSeq: Int?
+        switch self {
+        case .userMessage(let message): (turnId, turnSeq) = (message.turnId, message.turnSeq)
+        case .message(let message): (turnId, turnSeq) = (message.turnId, message.turnSeq)
+        case .delta(let chunk), .reasoningDelta(let chunk): (turnId, turnSeq) = (chunk.turnId, chunk.turnSeq)
+        case .streamEnd(let end), .reasoningEnd(let end): (turnId, turnSeq) = (end.turnId, end.turnSeq)
+        case .fileEdit(let edits): (turnId, turnSeq) = (edits.turnId, edits.turnSeq)
+        case .turnEnd(let end): (turnId, turnSeq) = (end.turnId, end.turnSeq)
+        default: return nil
+        }
+        guard let turnId, let turnSeq else { return nil }
+        return TurnPosition(turnId: turnId, turnSeq: turnSeq)
     }
 
     public static func decode(_ data: Data) throws -> InboundEvent {
@@ -52,17 +71,65 @@ public enum InboundEvent: Sendable, Equatable {
     }
 }
 
+/// One event's place in a turn: `turn_seq` counts the turn's events in the order the gateway made them.
+public struct TurnPosition: Sendable, Hashable {
+    public var turnId: String
+    public var turnSeq: Int
+
+    public init(turnId: String, turnSeq: Int) {
+        self.turnId = turnId
+        self.turnSeq = turnSeq
+    }
+}
+
+/// The gateway took a message. It runs as a turn only when `startsTurn` is set or a turn already
+/// owns the chat (`activeTurnId`); commands such as `/help` are answered inline and run none.
+public struct MessageAccepted: Sendable, Equatable, Decodable {
+    public var chatId: String
+    public var turnId: String
+    public var startsTurn: Bool?
+    public var activeTurnId: String?
+
+    public init(chatId: String, turnId: String, startsTurn: Bool? = nil, activeTurnId: String? = nil) {
+        self.chatId = chatId
+        self.turnId = turnId
+        self.startsTurn = startsTurn
+        self.activeTurnId = activeTurnId
+    }
+
+    public var runsTurn: Bool { startsTurn == true || activeTurnId != nil }
+}
+
 public struct UserMessage: Sendable, Equatable, Decodable {
     public var chatId: String
     public var text: String
     public var turnId: String?
+    public var turnSeq: Int?
     public var startsTurn: Bool?
 
-    public init(chatId: String, text: String, turnId: String? = nil, startsTurn: Bool? = nil) {
+    public init(chatId: String, text: String, turnId: String? = nil, turnSeq: Int? = nil, startsTurn: Bool? = nil) {
         self.chatId = chatId
         self.text = text
         self.turnId = turnId
+        self.turnSeq = turnSeq
         self.startsTurn = startsTurn
+    }
+}
+
+/// A `delta` or `reasoning_delta`. Never saved: history has only the `*_end` that completes it.
+public struct TextChunk: Sendable, Equatable, Decodable {
+    public var chatId: String
+    public var text: String
+    public var turnId: String?
+    public var turnSeq: Int?
+    public var streamId: String?
+
+    public init(chatId: String, text: String, turnId: String? = nil, turnSeq: Int? = nil, streamId: String? = nil) {
+        self.chatId = chatId
+        self.text = text
+        self.turnId = turnId
+        self.turnSeq = turnSeq
+        self.streamId = streamId
     }
 }
 
@@ -75,10 +142,11 @@ public struct AgentMessage: Sendable, Equatable, Decodable {
     public var sideChannel: Bool?
     public var renderAs: String?
     public var turnId: String?
+    public var turnSeq: Int?
 
     public init(
         chatId: String, text: String, kind: String? = nil, toolEvents: [ToolEvent]? = nil,
-        sideChannel: Bool? = nil, renderAs: String? = nil, turnId: String? = nil
+        sideChannel: Bool? = nil, renderAs: String? = nil, turnId: String? = nil, turnSeq: Int? = nil
     ) {
         self.chatId = chatId
         self.text = text
@@ -87,6 +155,7 @@ public struct AgentMessage: Sendable, Equatable, Decodable {
         self.sideChannel = sideChannel
         self.renderAs = renderAs
         self.turnId = turnId
+        self.turnSeq = turnSeq
     }
 
     public var isActivity: Bool { kind == "tool_hint" || kind == "progress" }
@@ -119,19 +188,44 @@ public struct ToolEvent: Sendable, Equatable, Decodable {
     }
 }
 
+/// A `stream_end` or `reasoning_end`. Saved, it carries the whole text; live, usually none.
 public struct StreamEnd: Sendable, Equatable, Decodable {
     public var chatId: String
     public var text: String?
     public var resuming: Bool?
     public var mergeNext: Bool?
     public var turnId: String?
+    public var turnSeq: Int?
+    public var streamId: String?
+    /// The `turn_seq` of the stream's first chunk: whoever saw it later missed the start.
+    public var textFromSeq: Int?
 
-    public init(chatId: String, text: String? = nil, resuming: Bool? = nil, mergeNext: Bool? = nil, turnId: String? = nil) {
+    public init(
+        chatId: String, text: String? = nil, resuming: Bool? = nil, mergeNext: Bool? = nil, turnId: String? = nil,
+        turnSeq: Int? = nil, streamId: String? = nil, textFromSeq: Int? = nil
+    ) {
         self.chatId = chatId
         self.text = text
         self.resuming = resuming
         self.mergeNext = mergeNext
         self.turnId = turnId
+        self.turnSeq = turnSeq
+        self.streamId = streamId
+        self.textFromSeq = textFromSeq
+    }
+}
+
+public struct FileEdits: Sendable, Equatable, Decodable {
+    public var chatId: String
+    public var edits: [FileEdit]
+    public var turnId: String?
+    public var turnSeq: Int?
+
+    public init(chatId: String, edits: [FileEdit], turnId: String? = nil, turnSeq: Int? = nil) {
+        self.chatId = chatId
+        self.edits = edits
+        self.turnId = turnId
+        self.turnSeq = turnSeq
     }
 }
 
@@ -159,6 +253,7 @@ public struct FileEdit: Sendable, Equatable, Decodable {
 public struct TurnEnd: Sendable, Equatable, Decodable {
     public var chatId: String
     public var turnId: String?
+    public var turnSeq: Int?
     public var outcome: String?
     public var failureKind: String?
     public var failureErrorKind: String?
@@ -166,11 +261,12 @@ public struct TurnEnd: Sendable, Equatable, Decodable {
     public var latencyMs: Int?
 
     public init(
-        chatId: String, turnId: String? = nil, outcome: String? = nil, failureKind: String? = nil,
+        chatId: String, turnId: String? = nil, turnSeq: Int? = nil, outcome: String? = nil, failureKind: String? = nil,
         failureErrorKind: String? = nil, failureAttempts: Int? = nil, latencyMs: Int? = nil
     ) {
         self.chatId = chatId
         self.turnId = turnId
+        self.turnSeq = turnSeq
         self.outcome = outcome
         self.failureKind = failureKind
         self.failureErrorKind = failureErrorKind
@@ -203,19 +299,7 @@ extension InboundEvent: Decodable {
 
     private struct Chat: Decodable {
         var chatId: String
-        var turnId: String?
-    }
-
-    private struct Text: Decodable {
-        var chatId: String
-        var text: String
-        var turnId: String?
-    }
-
-    private struct Edits: Decodable {
-        var chatId: String
-        var edits: [FileEdit]
-        var turnId: String?
+        var requestId: String?
     }
 
     private struct Status: Decodable {
@@ -252,6 +336,7 @@ extension InboundEvent: Decodable {
         var detail: String?
         var reason: String?
         var turnId: String?
+        var requestId: String?
     }
 
     public init(from decoder: any Decoder) throws {
@@ -260,32 +345,24 @@ extension InboundEvent: Decodable {
         case "ready":
             self = .ready(chatId: try Chat(from: decoder).chatId)
         case "attached":
-            self = .attached(chatId: try Chat(from: decoder).chatId)
-        case "message_accepted":
             let chat = try Chat(from: decoder)
-            guard let turnId = chat.turnId else {
-                throw DecodingError.dataCorrupted(.init(
-                    codingPath: decoder.codingPath, debugDescription: "message_accepted needs turn_id"))
-            }
-            self = .messageAccepted(chatId: chat.chatId, turnId: turnId)
+            self = .attached(chatId: chat.chatId, requestId: chat.requestId)
+        case "message_accepted":
+            self = .messageAccepted(try MessageAccepted(from: decoder))
         case "user_message":
             self = .userMessage(try UserMessage(from: decoder))
         case "message":
             self = .message(try AgentMessage(from: decoder))
         case "delta":
-            let text = try Text(from: decoder)
-            self = .delta(chatId: text.chatId, text: text.text, turnId: text.turnId)
+            self = .delta(try TextChunk(from: decoder))
         case "stream_end":
             self = .streamEnd(try StreamEnd(from: decoder))
         case "reasoning_delta":
-            let text = try Text(from: decoder)
-            self = .reasoningDelta(chatId: text.chatId, text: text.text, turnId: text.turnId)
+            self = .reasoningDelta(try TextChunk(from: decoder))
         case "reasoning_end":
-            let chat = try Chat(from: decoder)
-            self = .reasoningEnd(chatId: chat.chatId, turnId: chat.turnId)
+            self = .reasoningEnd(try StreamEnd(from: decoder))
         case "file_edit":
-            let edits = try Edits(from: decoder)
-            self = .fileEdit(chatId: edits.chatId, edits: edits.edits, turnId: edits.turnId)
+            self = .fileEdit(try FileEdits(from: decoder))
         case "turn_end":
             self = .turnEnd(try TurnEnd(from: decoder))
         case "goal_status":
@@ -320,7 +397,9 @@ extension InboundEvent: Decodable {
             self = .response(try WebUIResponse(from: decoder))
         case "error":
             let failure = try Failure(from: decoder)
-            self = .error(chatId: failure.chatId, detail: failure.reason ?? failure.detail, turnId: failure.turnId)
+            self = .error(
+                chatId: failure.chatId, detail: failure.reason ?? failure.detail, turnId: failure.turnId,
+                requestId: failure.requestId)
         default:
             self = .unknown(name)
         }

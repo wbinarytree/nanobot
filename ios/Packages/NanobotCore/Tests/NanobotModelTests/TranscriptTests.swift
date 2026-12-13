@@ -100,11 +100,100 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
 
     @Test func closesReasoningWhenTheAnswerStarts() {
         var transcript = Transcript()
-        transcript.apply(.reasoningDelta(chatId: "c", text: "Let me ", turnId: "t"))
-        transcript.apply(.reasoningDelta(chatId: "c", text: "check.", turnId: "t"))
+        transcript.apply(.reasoningDelta(TextChunk(chatId: "c", text: "Let me ", turnId: "t")))
+        transcript.apply(.reasoningDelta(TextChunk(chatId: "c", text: "check.", turnId: "t")))
         #expect(contents(transcript) == [.reasoning("Let me check.", isStreaming: true)])
-        transcript.apply(.delta(chatId: "c", text: "Answer", turnId: "t"))
+        transcript.apply(.delta(TextChunk(chatId: "c", text: "Answer", turnId: "t")))
         #expect(contents(transcript) == [.reasoning("Let me check.", isStreaming: false), .assistant("Answer")])
+    }
+
+    /// One turn as the gateway saves it: chunks are not saved, their `*_end` carries the text.
+    private static let savedTurn = """
+        [{"event":"user_message","chat_id":"c","turn_id":"t","turn_seq":1,"text":"hi","starts_turn":true},
+         {"event":"reasoning_end","chat_id":"c","turn_id":"t","turn_seq":3,"text":"Plan","text_from_seq":2},
+         {"event":"file_edit","chat_id":"c","turn_id":"t","turn_seq":4,"edits":[{"path":"a.txt","added":1,"deleted":0}]},
+         {"event":"stream_end","chat_id":"c","turn_id":"t","turn_seq":7,"stream_id":"s","text":"Hello world","text_from_seq":5},
+         {"event":"turn_end","chat_id":"c","turn_id":"t","turn_seq":8,"outcome":"completed"}]
+        """
+
+    @Test func restoresSavedReasoningAndAnswers() throws {
+        let transcript = Transcript(history: try events(Self.savedTurn))
+        #expect(contents(transcript) == [
+            .user("hi"), .reasoning("Plan", isStreaming: false),
+            .fileEdits([FileEdit(path: "a.txt", added: 1, deleted: 0)]), .assistant("Hello world"),
+        ])
+    }
+
+    @Test func recognizesLiveRepeatsOfItsHistoryPage() throws {
+        let transcript = Transcript(history: try events(Self.savedTurn))
+        for repeated in try events("""
+            [{"event":"delta","chat_id":"c","turn_id":"t","turn_seq":5,"stream_id":"s","text":"Hello "},
+             {"event":"delta","chat_id":"c","turn_id":"t","turn_seq":6,"stream_id":"s","text":"world"},
+             {"event":"stream_end","chat_id":"c","turn_id":"t","turn_seq":7,"stream_id":"s","text_from_seq":5},
+             {"event":"file_edit","chat_id":"c","turn_id":"t","turn_seq":4,"edits":[{"path":"a.txt"}]},
+             {"event":"goal_status","chat_id":"c","status":"running","turn_id":"t"},
+             {"event":"turn_end","chat_id":"c","turn_id":"t","turn_seq":8}]
+            """) {
+            #expect(transcript.represents(repeated), "\(repeated)")
+        }
+        for fresh in try events("""
+            [{"event":"user_message","chat_id":"c","turn_id":"u","turn_seq":1,"text":"again"},
+             {"event":"delta","chat_id":"c","turn_id":"u","turn_seq":2,"stream_id":"s2","text":"Sure"},
+             {"event":"message_accepted","chat_id":"c","turn_id":"u","starts_turn":true}]
+            """) {
+            #expect(!transcript.represents(fresh), "\(fresh)")
+        }
+    }
+
+    @Test func flagsAStreamWhoseStartItMissed() throws {
+        var joinedLate = Transcript(history: [], activeTurnId: "t")
+        for event in try events("""
+            [{"event":"delta","chat_id":"c","turn_id":"t","turn_seq":6,"stream_id":"s","text":"world."},
+             {"event":"stream_end","chat_id":"c","turn_id":"t","turn_seq":7,"stream_id":"s","text_from_seq":5}]
+            """) {
+            joinedLate.apply(event)
+        }
+        #expect(joinedLate.missedText)
+
+        var sawAll = Transcript(history: [], activeTurnId: "t")
+        for event in try events("""
+            [{"event":"delta","chat_id":"c","turn_id":"t","turn_seq":5,"stream_id":"s","text":"Hello "},
+             {"event":"delta","chat_id":"c","turn_id":"t","turn_seq":6,"stream_id":"s","text":"world."},
+             {"event":"stream_end","chat_id":"c","turn_id":"t","turn_seq":7,"stream_id":"s","text_from_seq":5}]
+            """) {
+            sawAll.apply(event)
+        }
+        #expect(!sawAll.missedText)
+        #expect(contents(sawAll) == [.assistant("Hello world.")])
+        #expect(sawAll.openChunks.isEmpty, "an ended stream has nothing left to carry over")
+    }
+
+    @Test func keepsOpenStreamChunksForTheNextPage() {
+        var transcript = Transcript(history: [], activeTurnId: "t")
+        let chunk = InboundEvent.delta(TextChunk(chatId: "c", text: "Hel", turnId: "t", turnSeq: 4, streamId: "s"))
+        transcript.apply(chunk)
+        #expect(transcript.openChunks == [chunk])
+    }
+
+    @Test func onlyATurnMakesTheChatWork() {
+        var transcript = Transcript()
+        transcript.apply(.messageAccepted(MessageAccepted(chatId: "c", turnId: "h", startsTurn: false)))
+        #expect(!transcript.isWorking, "commands such as /help run no turn")
+        transcript.apply(.messageAccepted(MessageAccepted(chatId: "c", turnId: "s", startsTurn: false, activeTurnId: "t")))
+        #expect(transcript.isWorking, "a turn already owns the chat")
+    }
+
+    @Test func withdrawsAPromptWhileReasoningStreams() {
+        var transcript = Transcript()
+        transcript.appendLocalUser("first", turnId: "a")
+        transcript.apply(.reasoningDelta(TextChunk(chatId: "c", text: "Thinking", turnId: "a")))
+        transcript.appendLocalUser("second", turnId: "b")
+        transcript.apply(.reasoningDelta(TextChunk(chatId: "c", text: "More", turnId: "a")))
+        transcript.discardLocalUser(turnId: "b")
+        transcript.apply(.reasoningEnd(StreamEnd(chatId: "c", turnId: "a")))
+        #expect(contents(transcript) == [
+            .user("first"), .reasoning("Thinking", isStreaming: false), .reasoning("More", isStreaming: false),
+        ])
     }
 }
 

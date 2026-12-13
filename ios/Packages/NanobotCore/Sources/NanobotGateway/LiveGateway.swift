@@ -5,7 +5,8 @@ import NanobotProtocol
 /// The production `GatewayService`: REST through `GatewayAPI`, everything live through one socket.
 ///
 /// Owns the wire-level bookkeeping features should not see: which `attached` answers which
-/// request, and which `webui_response` settles which mutation.
+/// request, and which `webui_response` settles which mutation. Replies are matched by the ids the
+/// gateway echoes (`request_id`, `chat_id`), never by arrival order.
 @MainActor
 public final class LiveGateway: GatewayService {
     public let host: String
@@ -16,9 +17,9 @@ public final class LiveGateway: GatewayService {
     private let socket: GatewaySocket
     private let statuses = Broadcast<ConnectionStatus>(buffering: .bufferingNewest(1))
     private let inbound = Broadcast<InboundEvent>(buffering: .unbounded)
-    /// Chats we asked to attach; any other `attached` answers the pending `new_chat`.
-    private var pendingAttach: Set<String> = []
-    private var pendingNewChat: (id: UUID, continuation: CheckedContinuation<String, any Error>)?
+    /// Attaches waiting for their `attached`, by chat and then by caller.
+    private var pendingAttaches: [String: [UUID: CheckedContinuation<Void, any Error>]] = [:]
+    private var pendingNewChat: (requestId: String, continuation: CheckedContinuation<String, any Error>)?
     private var pendingRequests: [String: CheckedContinuation<JSONValue?, any Error>] = [:]
 
     public init(endpoint: GatewayEndpoint, session: URLSession = .shared) {
@@ -53,27 +54,40 @@ public final class LiveGateway: GatewayService {
 
     public func newChat() async throws -> String {
         guard pendingNewChat == nil else { throw GatewayError.rejected("A new chat is already being created") }
+        let requestId = Self.requestId()
         // Wait before sending: `attached` can be handled before `send` returns.
-        let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
-            pendingNewChat = (id, continuation)
+            pendingNewChat = (requestId, continuation)
             Task {
                 do {
-                    try await socket.send(.newChat)
+                    try await socket.send(.newChat(requestId: requestId))
                 } catch {
-                    settleNewChat(.failure(error), only: id)
+                    settleNewChat(requestId, .failure(error))
                 }
             }
             Task {
                 try? await Task.sleep(for: .seconds(15))
-                settleNewChat(.failure(GatewayError.timedOut), only: id)
+                settleNewChat(requestId, .failure(GatewayError.timedOut))
             }
         }
     }
 
     public func attach(chatId: String) async throws {
-        pendingAttach.insert(chatId)
-        try await socket.send(.attach(chatId: chatId))
+        let id = UUID()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            pendingAttaches[chatId, default: [:]][id] = continuation
+            Task {
+                do {
+                    try await socket.send(.attach(chatId: chatId))
+                } catch {
+                    settleAttach(chatId, only: id, .failure(error))
+                }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(15))
+                settleAttach(chatId, only: id, .failure(GatewayError.timedOut))
+            }
+        }
     }
 
     public func send(_ text: String, chatId: String, turnId: String) async throws {
@@ -82,11 +96,19 @@ public final class LiveGateway: GatewayService {
     }
 
     public func deleteChat(_ session: SessionSummary) async throws {
-        _ = try await request("session.delete", payload: ["key": .string(session.key)])
+        let result = try await request("session.delete", payload: ["key": .string(session.key)])
+        guard result?["deleted"] != .bool(false) else {
+            // Deleting it would also delete the automations that run in it; the WebUI asks first.
+            throw GatewayError.rejected(result?["blocked_by_automations"] == .bool(true)
+                ? "Automations run in this chat. Delete it in the WebUI to review them first."
+                : "The gateway kept this chat.")
+        }
     }
 
+    private static func requestId() -> String { "ios-\(UUID().uuidString.lowercased())" }
+
     private func request(_ action: String, payload: [String: JSONValue]) async throws -> JSONValue? {
-        let requestId = "ios-\(UUID().uuidString.lowercased())"
+        let requestId = Self.requestId()
         return try await withCheckedThrowingContinuation { continuation in
             pendingRequests[requestId] = continuation
             Task {
@@ -105,10 +127,20 @@ public final class LiveGateway: GatewayService {
 
     private func handle(_ event: InboundEvent) {
         switch event {
-        case .ready:
-            pendingAttach = []
-        case .attached(let chatId):
-            if pendingAttach.remove(chatId) == nil { settleNewChat(.success(chatId)) }
+        case .attached(let chatId, let requestId):
+            if let requestId, requestId == pendingNewChat?.requestId {
+                settleNewChat(requestId, .success(chatId))
+            } else {
+                settleAttaches(chatId, .success(()))
+            }
+        case .error(let chatId, let detail, let turnId, let requestId):
+            let failure = GatewayError.rejected(detail ?? "The gateway refused")
+            if let requestId, requestId == pendingNewChat?.requestId {
+                settleNewChat(requestId, .failure(failure))
+            } else if let chatId, turnId == nil {
+                // A turn's rejection names its turn; an attach's does not.
+                settleAttaches(chatId, .failure(failure))
+            }
         case .response(let response):
             if response.ok {
                 settleRequest(response.requestId, .success(response.result))
@@ -129,11 +161,23 @@ public final class LiveGateway: GatewayService {
         statuses.yield(status)
     }
 
-    /// `only` limits a timeout or send failure to the request that scheduled it.
-    private func settleNewChat(_ result: Result<String, any Error>, only id: UUID? = nil) {
-        guard let pending = pendingNewChat, id == nil || pending.id == id else { return }
+    /// Settles the pending `new_chat` only if it is still the one `requestId` names.
+    private func settleNewChat(_ requestId: String, _ result: Result<String, any Error>) {
+        guard let pending = pendingNewChat, pending.requestId == requestId else { return }
         pendingNewChat = nil
         pending.continuation.resume(with: result)
+    }
+
+    private func settleAttaches(_ chatId: String, _ result: Result<Void, any Error>) {
+        guard let waiting = pendingAttaches.removeValue(forKey: chatId) else { return }
+        for continuation in waiting.values { continuation.resume(with: result) }
+    }
+
+    /// A timeout or send failure settles only the caller that scheduled it.
+    private func settleAttach(_ chatId: String, only id: UUID, _ result: Result<Void, any Error>) {
+        guard let continuation = pendingAttaches[chatId]?.removeValue(forKey: id) else { return }
+        if pendingAttaches[chatId]?.isEmpty == true { pendingAttaches[chatId] = nil }
+        continuation.resume(with: result)
     }
 
     private func settleRequest(_ requestId: String, _ result: Result<JSONValue?, any Error>) {
@@ -141,7 +185,8 @@ public final class LiveGateway: GatewayService {
     }
 
     private func failPending(_ error: GatewayError) {
-        settleNewChat(.failure(error))
+        if let pending = pendingNewChat { settleNewChat(pending.requestId, .failure(error)) }
+        for chatId in pendingAttaches.keys { settleAttaches(chatId, .failure(error)) }
         for requestId in pendingRequests.keys { settleRequest(requestId, .failure(error)) }
     }
 }
