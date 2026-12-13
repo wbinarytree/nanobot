@@ -20,6 +20,7 @@ final class GatewaySocket {
     private var generation = 0
     private var attempt = 0
     private var closedByClient = true
+    private var isSuspended = false
     private var reconnect: Task<Void, Never>?
     private let log = Logger(subsystem: "wiki.nanobot.ios", category: "gateway")
 
@@ -30,19 +31,36 @@ final class GatewaySocket {
 
     func connect() {
         closedByClient = false
+        isSuspended = false
         attempt = 0
         open()
     }
 
+    /// A suspended app's socket can die without an error reaching us, so it would still look
+    /// connected on return; close it while we can and let `resume()` open a fresh one.
+    func suspend() {
+        guard !closedByClient, !isSuspended else { return }
+        isSuspended = true
+        close()
+        report(.connecting)
+    }
+
     func resume() {
-        guard !closedByClient, status != .connected else { return }
-        reconnect?.cancel()
-        reconnect = nil
+        guard !closedByClient else { return }
+        let hasFailed = if case .failed = status { true } else { false }
+        // Otherwise it is connected, or a connection is already opening.
+        guard isSuspended || reconnect != nil || hasFailed else { return }
+        isSuspended = false
+        attempt = 0
         open()
     }
 
     func disconnect() {
         closedByClient = true
+        close()
+    }
+
+    private func close() {
         reconnect?.cancel()
         reconnect = nil
         generation += 1
@@ -56,10 +74,8 @@ final class GatewaySocket {
     }
 
     private func open() {
-        generation += 1
+        close()
         let current = generation
-        socket?.cancel(with: .goingAway, reason: nil)
-        socket = nil
         if attempt == 0 { report(.connecting) }
         Task {
             do {
@@ -76,7 +92,7 @@ final class GatewaySocket {
                     handle(message)
                 }
             } catch {
-                guard current == generation, !closedByClient else { return }
+                guard current == generation, !closedByClient, !isSuspended else { return }
                 socket = nil
                 if let error = error as? GatewayError, !error.isRetryable {
                     report(.failed(error.localizedDescription))
@@ -116,7 +132,7 @@ final class GatewaySocket {
         reconnect?.cancel()
         reconnect = Task {
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, !closedByClient else { return }
+            guard !Task.isCancelled, !closedByClient, !isSuspended else { return }
             reconnect = nil
             open()
         }

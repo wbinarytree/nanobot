@@ -72,13 +72,18 @@ public final class Workspace {
     }
 
     public func delete(_ session: SessionSummary) async {
+        if selection == session.chatId { selection = nil }
+        chats[session.chatId] = nil
         do {
             try await sessions.delete(session)
-            if selection == session.chatId { selection = nil }
-            chats[session.chatId] = nil
         } catch {
             toast = ToastMessage("Couldn't delete the chat. \(error.localizedDescription)")
         }
+    }
+
+    /// Going to the background: drop the socket now rather than find it dead on return.
+    public func suspend() {
+        gateway.suspend()
     }
 
     /// Back in the foreground: reconnect if needed and catch up on what changed meanwhile.

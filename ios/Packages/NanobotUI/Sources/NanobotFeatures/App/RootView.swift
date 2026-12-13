@@ -24,7 +24,11 @@ public struct RootView: View {
         .animation(.smooth(duration: 0.35), value: app.workspace == nil)
         .tint(Palette.brand)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { app.workspace?.resume() }
+            switch phase {
+            case .active: app.workspace?.resume()
+            case .background: app.workspace?.suspend()
+            default: break
+            }
         }
     }
 }

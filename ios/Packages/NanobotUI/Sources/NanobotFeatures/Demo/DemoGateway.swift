@@ -55,6 +55,7 @@ public final class DemoGateway: GatewayService {
     }
 
     public func connect() {}
+    public func suspend() {}
     public func resume() {}
     public func disconnect() {}
 
