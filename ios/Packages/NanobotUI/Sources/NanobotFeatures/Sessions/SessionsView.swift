@@ -18,7 +18,6 @@ struct SessionsView: View {
                     ForEach(group.sessions) { session in
                         SessionRow(session: session)
                             .tag(session.chatId)
-                            .listRowBackground(rowBackground(session))
                             .swipeActions(edge: .trailing) {
                                 // The swipe is the confirmation; the row leaves as it ends.
                                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -69,18 +68,6 @@ struct SessionsView: View {
         }
         .sheet(isPresented: $showsSettings) {
             SettingsView(workspace: workspace, signOut: signOut)
-        }
-    }
-
-    private func rowBackground(_ session: SessionSummary) -> some View {
-        Group {
-            if workspace.selection == session.chatId {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Palette.brand.opacity(0.14))
-                    .padding(.horizontal, 8)
-            } else {
-                Color.clear
-            }
         }
     }
 

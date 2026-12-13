@@ -31,7 +31,11 @@ private func frame(_ envelope: OutboundEnvelope) throws -> [String: Any] {
 
     @Test func decodesTurnLifecycle() throws {
         #expect(try event(#"{"event":"message_accepted","chat_id":"c","turn_id":"t","starts_turn":true}"#)
-            == .messageAccepted(chatId: "c", turnId: "t"))
+            == .messageAccepted(MessageAccepted(chatId: "c", turnId: "t", startsTurn: true)))
+        // A command answered inline: accepted, but no turn runs.
+        let command = try event(#"{"event":"message_accepted","chat_id":"c","turn_id":"h","starts_turn":false}"#)
+        guard case .messageAccepted(let accepted) = command else { Issue.record("\(command)"); return }
+        #expect(!accepted.runsTurn)
         #expect(try event(#"{"event":"goal_status","chat_id":"c","status":"running","turn_id":"t"}"#)
             == .goalStatus(chatId: "c", running: true, turnId: "t"))
         #expect(try event(#"{"event":"turn_model_updated","chat_id":"c","model_name":"anthropic/claude"}"#)
@@ -43,6 +47,33 @@ private func frame(_ envelope: OutboundEnvelope) throws -> [String: Any] {
         #expect(end == .turnEnd(TurnEnd(
             chatId: "c", turnId: "t", outcome: "failed", failureKind: "model", failureErrorKind: "unknown",
             latencyMs: 1816)))
+    }
+
+    /// Shapes from a live gateway trace: every turn event carries its place in the turn.
+    @Test func decodesTurnPositionsAndStreamBounds() throws {
+        let delta = try event("""
+            {"event":"delta","chat_id":"c","text":"Hel","stream_id":"websocket:c:1:0","turn_id":"t","turn_seq":4}
+            """)
+        #expect(delta == .delta(TextChunk(chatId: "c", text: "Hel", turnId: "t", turnSeq: 4, streamId: "websocket:c:1:0")))
+        #expect(delta.position == TurnPosition(turnId: "t", turnSeq: 4))
+        let end = try event("""
+            {"event":"stream_end","chat_id":"c","stream_id":"websocket:c:1:0","response_sources":[],
+             "turn_id":"t","turn_phase":"answer","turn_seq":6,"text_from_seq":4}
+            """)
+        #expect(end == .streamEnd(StreamEnd(chatId: "c", turnId: "t", turnSeq: 6, streamId: "websocket:c:1:0", textFromSeq: 4)))
+        let reasoning = try event(#"{"event":"reasoning_end","chat_id":"c","text":"Plan","turn_id":"t","turn_seq":3}"#)
+        #expect(reasoning == .reasoningEnd(StreamEnd(chatId: "c", text: "Plan", turnId: "t", turnSeq: 3)))
+        let ended = try event(#"{"event":"turn_end","chat_id":"c","turn_id":"t","turn_seq":7,"outcome":"completed"}"#)
+        #expect(ended.position == TurnPosition(turnId: "t", turnSeq: 7))
+    }
+
+    @Test func decodesTheNewChatItAskedFor() throws {
+        #expect(try event(#"{"event":"attached","chat_id":"c","request_id":"r","live_turn_ids":[]}"#)
+            == .attached(chatId: "c", requestId: "r"))
+        #expect(try event(#"{"event":"attached","chat_id":"c"}"#) == .attached(chatId: "c", requestId: nil))
+        #expect(try event(#"{"event":"error","detail":"command_unavailable","chat_id":"c","request_id":"r"}"#)
+            == .error(chatId: "c", detail: "command_unavailable", turnId: nil, requestId: "r"))
+        #expect(try frame(.newChat(requestId: "r"))["request_id"] as? String == "r")
     }
 
     @Test func decodesToolEventsFromProgressMessages() throws {

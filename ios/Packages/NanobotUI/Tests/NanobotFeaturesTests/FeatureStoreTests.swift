@@ -19,6 +19,14 @@ final class FakeGateway: GatewayService {
     private(set) var sent: [(text: String, chatId: String)] = []
     private(set) var attached: [String] = []
     private(set) var deleted: [String] = []
+    private(set) var historyReads = 0
+    /// Runs while a history read is in flight, as live events can.
+    var duringHistory: (@MainActor () -> Void)?
+    /// Reads and listings wait for `release…()`, to look at the stores meanwhile.
+    var holdsHistory = false
+    var holdsListings = false
+    private var heldHistory: [CheckedContinuation<Void, Never>] = []
+    private var heldListings: [CheckedContinuation<Void, Never>] = []
     private var subscribers: [AsyncStream<InboundEvent>.Continuation] = []
 
     func connect() {}
@@ -37,8 +45,30 @@ final class FakeGateway: GatewayService {
         for subscriber in subscribers { subscriber.yield(event) }
     }
 
-    func sessions() async throws -> [SessionSummary] { listed }
-    func history(chatId: String) async throws -> HistoryPage { history[chatId] ?? HistoryPage(events: []) }
+    func sessions() async throws -> [SessionSummary] {
+        let listed = self.listed
+        if holdsListings { await withCheckedContinuation { heldListings.append($0) } }
+        return listed
+    }
+
+    func history(chatId: String) async throws -> HistoryPage {
+        historyReads += 1
+        let page = history[chatId] ?? HistoryPage(events: [])
+        duringHistory?()
+        if holdsHistory { await withCheckedContinuation { heldHistory.append($0) } }
+        return page
+    }
+
+    func releaseHistory(newestFirst: Bool) {
+        let held = newestFirst ? heldHistory.reversed() : heldHistory
+        heldHistory = []
+        for read in held { read.resume() }
+    }
+
+    func releaseListings() {
+        for listing in heldListings { listing.resume() }
+        heldListings = []
+    }
     func commands() async throws -> [SlashCommand] { [SlashCommand(command: "/stop", title: "Stop", description: "")] }
     func newChat() async throws -> String { "fresh" }
     func attach(chatId: String) async throws { attached.append(chatId) }
@@ -81,8 +111,8 @@ private func settle() async {
         #expect(chat.phase == .ready)
         #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi"), .assistant("hello")])
 
-        gateway.emit(.delta(chatId: "c", text: "more", turnId: "u"))
-        gateway.emit(.delta(chatId: "other", text: "not here", turnId: "v"))
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "more", turnId: "u")))
+        gateway.emit(.delta(TextChunk(chatId: "other", text: "not here", turnId: "v")))
         await settle()
         #expect(chat.transcript.visibleRows.last?.content == .assistant("more"))
         #expect(chat.workingSince != nil)
@@ -108,6 +138,93 @@ private func settle() async {
         #expect(chat.draft == "again")
         #expect(chat.transcript.visibleRows.map(\.content) == [.user("run the tests")])
         #expect(workspace.toast?.isError == true)
+    }
+
+    /// The page and the socket overlap: what the page holds must not appear twice.
+    @Test func skipsLiveRepeatsOfTheLoadedPage() async {
+        let gateway = FakeGateway()
+        gateway.history["c"] = HistoryPage(events: [
+            .userMessage(UserMessage(chatId: "c", text: "hi", turnId: "t", turnSeq: 1)),
+            .streamEnd(StreamEnd(chatId: "c", text: "Hello world", turnId: "t", turnSeq: 4, streamId: "s", textFromSeq: 2)),
+            .turnEnd(TurnEnd(chatId: "c", turnId: "t", turnSeq: 5, outcome: "completed")),
+        ])
+        gateway.duringHistory = {
+            gateway.emit(.delta(TextChunk(chatId: "c", text: "Hello ", turnId: "t", turnSeq: 2, streamId: "s")))
+            gateway.emit(.delta(TextChunk(chatId: "c", text: "world", turnId: "t", turnSeq: 3, streamId: "s")))
+            gateway.emit(.streamEnd(StreamEnd(chatId: "c", turnId: "t", turnSeq: 4, streamId: "s", textFromSeq: 2)))
+        }
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        gateway.emit(.turnEnd(TurnEnd(chatId: "c", turnId: "t", turnSeq: 5, outcome: "completed")))
+        await settle()
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi"), .assistant("Hello world")])
+        #expect(!chat.transcript.isWorking)
+    }
+
+    @Test func aReloadMidStreamKeepsTheTextShown() async {
+        let gateway = FakeGateway()
+        gateway.history["c"] = HistoryPage(
+            events: [.userMessage(UserMessage(chatId: "c", text: "hi", turnId: "t", turnSeq: 1))], activeTurnId: "t")
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "Hello ", turnId: "t", turnSeq: 2, streamId: "s")))
+        await settle()
+        // Chunks are never saved, so the fresh page lacks them.
+        await chat.reload()
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "world", turnId: "t", turnSeq: 3, streamId: "s")))
+        await settle()
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi"), .assistant("Hello world")])
+    }
+
+    @Test func reloadsWhenAStreamEndsWithoutItsStart() async {
+        let gateway = FakeGateway()
+        gateway.history["c"] = HistoryPage(events: [], activeTurnId: "t")
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        // Joined late: the first chunk was seq 2, and the end says so.
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "world.", turnId: "t", turnSeq: 3, streamId: "s")))
+        gateway.history["c"] = HistoryPage(events: [
+            .streamEnd(StreamEnd(chatId: "c", text: "Hello world.", turnId: "t", turnSeq: 4, streamId: "s", textFromSeq: 2)),
+        ], activeTurnId: "t")
+        gateway.emit(.streamEnd(StreamEnd(chatId: "c", turnId: "t", turnSeq: 4, streamId: "s", textFromSeq: 2)))
+        await settle()
+        #expect(gateway.historyReads == 2)
+        #expect(chat.transcript.visibleRows.map(\.content) == [.assistant("Hello world.")])
+    }
+
+    @Test func onlyTheNewestOfOverlappingLoadsInstallsItsPage() async {
+        let gateway = FakeGateway()
+        gateway.holdsHistory = true
+        gateway.history["c"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "c", text: "older", turnId: "a"))])
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "c")
+        let first = Task { await chat.open() }
+        await settle()
+        gateway.history["c"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "c", text: "newer", turnId: "b"))])
+        let second = Task { await chat.reload() }
+        await settle()
+        gateway.releaseHistory(newestFirst: true)
+        await second.value
+        await first.value
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("newer")])
+    }
+
+    @Test func commandsLeaveTheChatIdle() async {
+        let gateway = FakeGateway()
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")]
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        chat.draft = "/help"
+        chat.send()
+        gateway.emit(.messageAccepted(MessageAccepted(chatId: "c", turnId: "h", startsTurn: false)))
+        await settle()
+        #expect(!chat.transcript.isWorking)
+        #expect(workspace.sessions.session(for: "c")?.isRunning == false)
     }
 
     @Test func stopsWithTheGatewayCommandWithoutABubble() async {
@@ -151,7 +268,7 @@ private func settle() async {
         gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")]
         let workspace = Workspace(gateway: gateway)
         await workspace.sessions.load()
-        gateway.emit(.messageAccepted(chatId: "c", turnId: "t"))
+        gateway.emit(.messageAccepted(MessageAccepted(chatId: "c", turnId: "t", startsTurn: true)))
         await settle()
         #expect(workspace.sessions.session(for: "c")?.isRunning == true)
         #expect(workspace.sessions.sections.map(\.section) == [.running])
@@ -192,6 +309,41 @@ private func settle() async {
         await deletion.value
         #expect(workspace.sessions.session(for: "c") != nil)
         #expect(workspace.toast != nil)
+    }
+
+    @Test func deletingAChatStartedHereStillReachesTheGateway() async {
+        let gateway = FakeGateway()
+        let workspace = Workspace(gateway: gateway)
+        await workspace.newChat()
+        guard let session = workspace.sessions.session(for: "fresh") else {
+            Issue.record("new chat is not listed")
+            return
+        }
+        await workspace.delete(session)
+        #expect(gateway.deleted == ["fresh"], "its draft scope lives on the gateway")
+        await workspace.sessions.load()
+        #expect(workspace.sessions.session(for: "fresh") == nil)
+    }
+
+    @Test func aListingStartedBeforeADeleteDoesNotRestoreIt() async {
+        let gateway = FakeGateway()
+        let session = SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")
+        gateway.listed = [session]
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+
+        gateway.holdsListings = true
+        let stale = Task { await workspace.sessions.load() }
+        await settle()
+        await workspace.delete(session)
+        gateway.releaseListings()
+        await stale.value
+        #expect(workspace.sessions.session(for: "c") == nil)
+
+        gateway.holdsListings = false
+        gateway.listed = []
+        await workspace.sessions.load()
+        #expect(workspace.sessions.sessions.isEmpty)
     }
 }
 

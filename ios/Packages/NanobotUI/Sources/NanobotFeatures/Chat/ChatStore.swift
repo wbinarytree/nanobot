@@ -31,6 +31,8 @@ public final class ChatStore {
     @ObservationIgnored private let onSend: @MainActor (String) -> Void
     /// Live events that arrive while history loads, applied on top of it.
     @ObservationIgnored private var pending: [InboundEvent]?
+    /// Bumped by every load; only the newest may install its page.
+    @ObservationIgnored private var loads = 0
     @ObservationIgnored private var hasOpened = false
 
     init(
@@ -56,6 +58,12 @@ public final class ChatStore {
     }
 
     public func reload() async { await load() }
+
+    /// Start buffering now, so nothing between the reason to reload and the load itself is lost.
+    private func reloadSoon() {
+        if pending == nil { pending = [] }
+        Task { await load() }
+    }
 
     public func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,7 +101,7 @@ public final class ChatStore {
         case .turnModelUpdated(_, let name):
             modelName = name
         case .historyInvalidated:
-            Task { await load() }
+            reloadSoon()
             return
         default:
             break
@@ -102,32 +110,47 @@ public final class ChatStore {
             pending?.append(event)
             return
         }
+        // The socket can repeat what the page already showed.
+        guard !transcript.represents(event) else { return }
+        let missedBefore = transcript.missedText
         change { $0.apply(event) }
         if case .turnEnd = event { finishedCount += 1 }
+        if transcript.missedText, !missedBefore { reloadSoon() }
     }
 
     func reconnected() {
         guard hasOpened else { return }
-        Task { await load() }
+        reloadSoon()
     }
 
     private func load() async {
-        pending = []
+        loads += 1
+        let load = loads
+        // An unfinished earlier load's buffer carries on: this page is newer, and repeats are skipped.
+        if pending == nil { pending = [] }
         if gateway.status == .connected {
-            // Attach first so nothing between the history snapshot and live events is lost.
+            // Read history only once the socket is subscribed, so the page and the socket overlap
+            // rather than leave a gap; `represents` drops the overlap.
             try? await gateway.attach(chatId: chatId)
         }
         do {
             let page = try await gateway.history(chatId: chatId)
+            guard load == loads else { return }
             var loaded = Transcript(history: page.events, activeTurnId: page.activeTurnId)
-            for event in pending ?? [] { loaded.apply(event) }
+            // Chunks already shown are older than anything buffered, and no page holds them.
+            for event in transcript.openChunks + (pending ?? []) where !loaded.represents(event) { loaded.apply(event) }
             pending = nil
             change { $0 = loaded }
             phase = .ready
+            // A stream that ended while this page loaded can still lack its start; the next page has it.
+            if loaded.missedText { reloadSoon() }
         } catch {
+            guard load == loads else { return }
             let missed = pending ?? []
             pending = nil
-            change { transcript in for event in missed { transcript.apply(event) } }
+            change { transcript in
+                for event in missed where !transcript.represents(event) { transcript.apply(event) }
+            }
             if transcript.rows.isEmpty {
                 phase = .failed(error.localizedDescription)
             } else {

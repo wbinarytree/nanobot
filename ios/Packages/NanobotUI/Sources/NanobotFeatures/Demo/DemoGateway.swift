@@ -94,7 +94,7 @@ public final class DemoGateway: GatewayService {
 
     public func newChat() async throws -> String {
         let chatId = "demo-\(UUID().uuidString.prefix(6).lowercased())"
-        emit(.attached(chatId: chatId))
+        emit(.attached(chatId: chatId, requestId: nil))
         return chatId
     }
 
@@ -145,8 +145,8 @@ extension DemoGateway {
 
     static let testsHistory: [InboundEvent] = [
         .userMessage(UserMessage(chatId: "tests", text: "The WebUI tests take four minutes locally. Find what's slow and fix the worst offender.", turnId: "t1")),
-        .reasoningDelta(chatId: "tests", text: "Profile first, so the fix targets the real bottleneck. Bun can report per-file timings; then I'll read the slowest files side by side and look for real timers or repeated renders.", turnId: "t1"),
-        .reasoningEnd(chatId: "tests", turnId: "t1"),
+        .reasoningDelta(TextChunk(chatId: "tests", text: "Profile first, so the fix targets the real bottleneck. Bun can report per-file timings; then I'll read the slowest files side by side and look for real timers or repeated renders.", turnId: "t1")),
+        .reasoningEnd(StreamEnd(chatId: "tests", turnId: "t1")),
         call("tests", "c1", "exec", ["command": "bun test --reporter=junit --reporter-outfile=/tmp/webui.xml"],
              result: ["output": "412 pass\n0 fail\nRan 412 tests across 58 files. [243.18s]"]),
         call("tests", "c2", "read_file", ["path": "webui/src/tests/thread-view.test.tsx"], batch: "i2:b0"),
@@ -159,10 +159,10 @@ extension DemoGateway {
         call("tests", "c6", "edit_file", ["path": "webui/src/tests/thread-view.test.tsx"]),
         call("tests", "c7", "write_file", ["path": "webui/src/tests/test-utils/clock.ts"]),
         call("tests", "c8", "exec", ["command": "bun test"], result: ["output": "412 pass\n0 fail\nRan 412 tests across 58 files. [98.41s]"]),
-        .fileEdit(chatId: "tests", edits: [
+        .fileEdit(FileEdits(chatId: "tests", edits: [
             FileEdit(callId: "c6", path: "webui/src/tests/thread-view.test.tsx", added: 18, deleted: 41, status: "done"),
             FileEdit(callId: "c7", path: "webui/src/tests/test-utils/clock.ts", added: 27, deleted: 0, status: "done", operation: "create"),
-        ], turnId: "t1"),
+        ], turnId: "t1")),
         .message(AgentMessage(chatId: "tests", text: """
             Found it: **`thread-view.test.tsx`** was sleeping on real timers, 5 seconds at a time.
 
@@ -202,17 +202,17 @@ extension DemoGateway {
 
     static func reply(to text: String, chatId: String, turnId: String) -> [(Double, InboundEvent)] {
         var script: [(Double, InboundEvent)] = [
-            (0.2, .messageAccepted(chatId: chatId, turnId: turnId)),
-            (0.6, .reasoningDelta(chatId: chatId, text: "The user asked: \(text). ", turnId: turnId)),
-            (0.5, .reasoningDelta(chatId: chatId, text: "A quick look at the workspace first, then a short answer.", turnId: turnId)),
-            (0.4, .reasoningEnd(chatId: chatId, turnId: turnId)),
+            (0.2, .messageAccepted(MessageAccepted(chatId: chatId, turnId: turnId, startsTurn: true))),
+            (0.6, .reasoningDelta(TextChunk(chatId: chatId, text: "The user asked: \(text). ", turnId: turnId))),
+            (0.5, .reasoningDelta(TextChunk(chatId: chatId, text: "A quick look at the workspace first, then a short answer.", turnId: turnId))),
+            (0.4, .reasoningEnd(StreamEnd(chatId: chatId, turnId: turnId))),
             (0.2, call(chatId, "\(turnId)-1", "exec", ["command": "ls ~/.nanobot/workspace"], phase: "start", turnId: turnId)),
             (0.9, call(chatId, "\(turnId)-1", "exec", ["command": "ls ~/.nanobot/workspace"],
                        result: ["output": "AGENTS.md\nmemory\nskills\nsessions"], turnId: turnId)),
         ]
         let answer = "This is the **demo gateway**, so nothing ran for real. Connected to your own gateway, this is where nanobot streams its answer, with tools and file changes shown above as they happen."
         for word in answer.split(separator: " ", omittingEmptySubsequences: false) {
-            script.append((0.05, .delta(chatId: chatId, text: word + " ", turnId: turnId)))
+            script.append((0.05, .delta(TextChunk(chatId: chatId, text: word + " ", turnId: turnId))))
         }
         script.append((0.2, .streamEnd(StreamEnd(chatId: chatId, turnId: turnId))))
         script.append((0.1, .turnEnd(TurnEnd(chatId: chatId, turnId: turnId, outcome: "completed"))))

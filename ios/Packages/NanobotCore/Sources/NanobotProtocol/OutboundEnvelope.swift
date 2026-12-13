@@ -2,7 +2,8 @@ import Foundation
 
 /// Client → gateway frames, matching the TUI's `OutboundEvent` subset this app sends.
 public enum OutboundEnvelope: Sendable, Equatable {
-    case newChat
+    /// `requestId` comes back on the `attached` (or `error`) that answers it.
+    case newChat(requestId: String)
     case attach(chatId: String)
     /// `locale` lets the gateway localize slash-command replies.
     case message(chatId: String, content: String, turnId: String, locale: String?)
@@ -15,8 +16,8 @@ public enum OutboundEnvelope: Sendable, Equatable {
 
     var frame: JSONValue {
         switch self {
-        case .newChat:
-            return ["type": "new_chat"]
+        case .newChat(let requestId):
+            return ["type": "new_chat", "request_id": .string(requestId)]
         case .attach(let chatId):
             return ["type": "attach", "chat_id": .string(chatId)]
         case .message(let chatId, let content, let turnId, let locale):

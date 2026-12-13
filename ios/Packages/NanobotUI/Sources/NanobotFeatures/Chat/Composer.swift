@@ -31,6 +31,8 @@ struct Composer: View {
                 } label: {
                     Image(systemName: showsStop ? "stop.fill" : "arrow.up")
                         .font(.system(size: showsStop ? 13 : 16, weight: .bold))
+                        // Stop is tinted with the text colour, so its glyph takes the background's.
+                        .foregroundStyle(showsStop ? Color(uiColor: .systemBackground) : .white)
                         .frame(width: 18, height: 18)
                         .contentTransition(.symbolEffect(.replace))
                 }
