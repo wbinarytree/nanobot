@@ -19,6 +19,8 @@ public final class SessionsStore {
     @ObservationIgnored private let gateway: any GatewayService
     /// Chats created here that the gateway does not list until their first message.
     @ObservationIgnored private var created: [String: SessionSummary] = [:]
+    /// Removed from the list already; a listing taken before the gateway finishes must not restore them.
+    @ObservationIgnored private var deleting: Set<String> = []
     @ObservationIgnored private var refresh: Task<Void, Never>?
 
     init(gateway: any GatewayService) {
@@ -42,17 +44,27 @@ public final class SessionsStore {
             let listed = try await gateway.sessions()
             let known = Set(listed.map(\.chatId))
             created = created.filter { !known.contains($0.key) }
-            sessions = listed + created.values
+            sessions = (listed + created.values).filter { !deleting.contains($0.chatId) }
             phase = .loaded
         } catch {
             if sessions.isEmpty { phase = .failed(error.localizedDescription) }
         }
     }
 
+    /// Leaves the list at once, as the swipe that asked for it already shows; returns if the gateway refuses.
     func delete(_ session: SessionSummary) async throws {
-        if created[session.chatId] == nil { try await gateway.deleteChat(session) }
-        created[session.chatId] = nil
-        sessions.removeAll { $0.chatId == session.chatId }
+        let chatId = session.chatId
+        sessions.removeAll { $0.chatId == chatId }
+        // The gateway does not know a chat until its first message.
+        guard created.removeValue(forKey: chatId) == nil else { return }
+        deleting.insert(chatId)
+        defer { deleting.remove(chatId) }
+        do {
+            try await gateway.deleteChat(session)
+        } catch {
+            if self.session(for: chatId) == nil { sessions.append(session) }
+            throw error
+        }
     }
 
     func insertNew(chatId: String) {

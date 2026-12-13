@@ -20,7 +20,10 @@ struct SessionsView: View {
                             .tag(session.chatId)
                             .listRowBackground(rowBackground(session))
                             .swipeActions(edge: .trailing) {
-                                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = session }
+                                // The swipe is the confirmation; the row leaves as it ends.
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    Task { await workspace.delete(session) }
+                                }
                             }
                             .contextMenu {
                                 Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = session }
