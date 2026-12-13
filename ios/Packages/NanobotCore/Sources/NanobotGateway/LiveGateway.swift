@@ -18,7 +18,7 @@ public final class LiveGateway: GatewayService {
     private let inbound = Broadcast<InboundEvent>(buffering: .unbounded)
     /// Chats we asked to attach; any other `attached` answers the pending `new_chat`.
     private var pendingAttach: Set<String> = []
-    private var pendingNewChat: CheckedContinuation<String, any Error>?
+    private var pendingNewChat: (id: UUID, continuation: CheckedContinuation<String, any Error>)?
     private var pendingRequests: [String: CheckedContinuation<JSONValue?, any Error>] = [:]
 
     public init(endpoint: GatewayEndpoint, session: URLSession = .shared) {
@@ -36,6 +36,7 @@ public final class LiveGateway: GatewayService {
     }
 
     public func connect() { socket.connect() }
+    public func suspend() { socket.suspend() }
     public func resume() { socket.resume() }
 
     public func disconnect() {
@@ -53,18 +54,19 @@ public final class LiveGateway: GatewayService {
     public func newChat() async throws -> String {
         guard pendingNewChat == nil else { throw GatewayError.rejected("A new chat is already being created") }
         // Wait before sending: `attached` can be handled before `send` returns.
+        let id = UUID()
         return try await withCheckedThrowingContinuation { continuation in
-            pendingNewChat = continuation
+            pendingNewChat = (id, continuation)
             Task {
                 do {
                     try await socket.send(.newChat)
                 } catch {
-                    settleNewChat(.failure(error))
+                    settleNewChat(.failure(error), only: id)
                 }
             }
             Task {
                 try? await Task.sleep(for: .seconds(15))
-                settleNewChat(.failure(GatewayError.timedOut))
+                settleNewChat(.failure(GatewayError.timedOut), only: id)
             }
         }
     }
@@ -127,10 +129,11 @@ public final class LiveGateway: GatewayService {
         statuses.yield(status)
     }
 
-    private func settleNewChat(_ result: Result<String, any Error>) {
-        guard let pending = pendingNewChat else { return }
+    /// `only` limits a timeout or send failure to the request that scheduled it.
+    private func settleNewChat(_ result: Result<String, any Error>, only id: UUID? = nil) {
+        guard let pending = pendingNewChat, id == nil || pending.id == id else { return }
         pendingNewChat = nil
-        pending.resume(with: result)
+        pending.continuation.resume(with: result)
     }
 
     private func settleRequest(_ requestId: String, _ result: Result<JSONValue?, any Error>) {

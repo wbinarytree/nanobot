@@ -77,7 +77,9 @@ public protocol GatewayService: AnyObject, Sendable {
     var defaultModelName: String? { get }
 
     func connect()
-    /// Reconnect now if the socket is not usable, e.g. after returning from the background.
+    /// Going to the background: close the socket, which iOS would otherwise let die unnoticed.
+    func suspend()
+    /// Back in the foreground, or tired of waiting: reconnect now unless a socket is up or opening.
     func resume()
     func disconnect()
 

@@ -12,12 +12,17 @@ final class FakeGateway: GatewayService {
     var listed: [SessionSummary] = []
     var history: [String: HistoryPage] = [:]
     var sendError: GatewayError?
+    var deleteError: GatewayError?
+    /// Deletes wait for `releaseDelete()`, to look at the list while the gateway works.
+    var holdsDeletes = false
+    private var heldDelete: CheckedContinuation<Void, Never>?
     private(set) var sent: [(text: String, chatId: String)] = []
     private(set) var attached: [String] = []
     private(set) var deleted: [String] = []
     private var subscribers: [AsyncStream<InboundEvent>.Continuation] = []
 
     func connect() {}
+    func suspend() {}
     func resume() {}
     func disconnect() {}
     func statusUpdates() -> AsyncStream<ConnectionStatus> { AsyncStream { $0.yield(status) } }
@@ -43,7 +48,16 @@ final class FakeGateway: GatewayService {
         sent.append((text, chatId))
     }
 
-    func deleteChat(_ session: SessionSummary) async throws { deleted.append(session.chatId) }
+    func deleteChat(_ session: SessionSummary) async throws {
+        if holdsDeletes { await withCheckedContinuation { heldDelete = $0 } }
+        if let deleteError { throw deleteError }
+        deleted.append(session.chatId)
+    }
+
+    func releaseDelete() {
+        heldDelete?.resume()
+        heldDelete = nil
+    }
 }
 
 /// Lets queued main-actor tasks and stream deliveries run.
@@ -157,6 +171,27 @@ private func settle() async {
         #expect(gateway.deleted == ["c"])
         #expect(workspace.selection == nil)
         #expect(workspace.sessions.sessions.isEmpty)
+    }
+
+    @Test func deletingLeavesTheListAtOnceAndReturnsIfTheGatewayRefuses() async {
+        let gateway = FakeGateway()
+        let session = SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")
+        gateway.listed = [session]
+        gateway.holdsDeletes = true
+        gateway.deleteError = .rejected("Not allowed")
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+
+        let deletion = Task { await workspace.delete(session) }
+        await settle()
+        #expect(workspace.sessions.sessions.isEmpty, "no bounce while the gateway works")
+        await workspace.sessions.load()
+        #expect(workspace.sessions.sessions.isEmpty, "a listing taken meanwhile does not restore it")
+
+        gateway.releaseDelete()
+        await deletion.value
+        #expect(workspace.sessions.session(for: "c") != nil)
+        #expect(workspace.toast != nil)
     }
 }
 

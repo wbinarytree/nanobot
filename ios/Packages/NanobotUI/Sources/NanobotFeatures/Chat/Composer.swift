@@ -26,20 +26,23 @@ struct Composer: View {
                     .accessibilityIdentifier("composer")
                     .padding(.leading, 16)
                     .padding(.vertical, 11)
-                Button(showsStop ? "Stop" : "Send", systemImage: showsStop ? "stop.fill" : "arrow.up") {
+                Button {
                     showsStop ? store.stop() : store.send()
+                } label: {
+                    Image(systemName: showsStop ? "stop.fill" : "arrow.up")
+                        .font(.system(size: showsStop ? 13 : 16, weight: .bold))
+                        .frame(width: 18, height: 18)
+                        .contentTransition(.symbolEffect(.replace))
                 }
-                .labelStyle(.iconOnly)
-                .font(.system(size: showsStop ? 14 : 17, weight: .bold))
-                .frame(width: 22, height: 22)
-                .contentTransition(.symbolEffect(.replace))
+                .accessibilityLabel(showsStop ? "Stop" : "Send")
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(.circle)
                 .tint(showsStop ? Color.primary : Palette.brand)
                 .disabled(!isConnected || (!showsStop && !store.hasDraft))
-                .padding(5)
+                // As tall as one line of the field, so it centres there and stays at the bottom as text grows.
+                .frame(width: 44, height: 44)
             }
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24, style: .continuous))
+            .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
