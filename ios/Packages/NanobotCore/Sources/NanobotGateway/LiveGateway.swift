@@ -96,12 +96,14 @@ public final class LiveGateway: GatewayService {
     }
 
     public func deleteChat(_ session: SessionSummary) async throws {
-        let result = try await request("session.delete", payload: ["key": .string(session.key)])
-        guard result?["deleted"] != .bool(false) else {
-            // Deleting it would also delete the automations that run in it; the WebUI asks first.
-            throw GatewayError.rejected(result?["blocked_by_automations"] == .bool(true)
-                ? "Automations run in this chat. Delete it in the WebUI to review them first."
-                : "The gateway kept this chat.")
+        try Self.checkDeleted(try await request("session.delete", payload: ["key": .string(session.key)]))
+    }
+
+    /// `deleted: false` alone means the chat was already gone. Automations that run in it would go
+    /// with it, so the gateway holds it until they are confirmed, which the WebUI asks for.
+    nonisolated static func checkDeleted(_ result: JSONValue?) throws {
+        if result?["blocked_by_automations"] == .bool(true) {
+            throw GatewayError.rejected("Automations run in this chat. Delete it in the WebUI to review them first.")
         }
     }
 
