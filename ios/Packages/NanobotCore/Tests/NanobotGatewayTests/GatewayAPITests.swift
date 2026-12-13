@@ -61,4 +61,12 @@ import Testing
         #expect(commands[1].argumentHint == "<task>")
         #expect(commands[1].acceptsArguments)
     }
+
+    @Test func treatsAChatAlreadyGoneAsDeletedButNotOneAutomationsKeep() throws {
+        try LiveGateway.checkDeleted(["deleted": true])
+        try LiveGateway.checkDeleted(["deleted": false])
+        #expect(throws: GatewayError.self) {
+            try LiveGateway.checkDeleted(["deleted": false, "blocked_by_automations": true, "automations": []])
+        }
+    }
 }
