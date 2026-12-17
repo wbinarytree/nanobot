@@ -121,6 +121,8 @@ enum TurnFailureText {
                 : "An internal error prevented the request from finishing"
         }
         switch errorKind {
+        case "context_window_exceeded":
+            return "This request exceeds the model's context window. Shorten your input or start a new session with /new."
         case "empty_final_response_length": return "The model reached its output limit before returning a final answer."
         case "empty_final_response": return "The model did not return a final reply."
         case "unsupported_image":

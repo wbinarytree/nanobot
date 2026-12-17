@@ -32,9 +32,12 @@ final class GatewaySmokeTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertTrue(app.staticTexts[prompt].waitForExistence(timeout: 10))
 
-        // Either an answer or the gateway's failure notice ends the turn.
+        // Either an answer or the gateway's failure notice ends the turn. "Working…" hides once the
+        // answer streams; Stop turns back into Send only when the turn has ended.
         let working = app.staticTexts["Working…"]
         wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: working)], timeout: 180)
+        let stop = app.buttons["Stop"]
+        wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: stop)], timeout: 60)
         attach(app, "chat")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()

@@ -88,6 +88,17 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
         ])
     }
 
+    @Test func showsContextWindowFailureWithTheTUIsCopy() throws {
+        let transcript = Transcript(history: try events("""
+            [{"event":"user_message","chat_id":"c","turn_id":"t","text":"hi","starts_turn":true},
+             {"event":"turn_end","chat_id":"c","turn_id":"t","outcome":"failed","failure_kind":"model",
+              "failure_error_kind":"context_window_exceeded"}]
+            """))
+        #expect(contents(transcript).last == .notice(
+            "This request exceeds the model's context window. Shorten your input or start a new session with /new.",
+            isFailure: true))
+    }
+
     @Test func doesNotRepeatOwnPromptEchoedByAnotherClient() {
         var transcript = Transcript()
         transcript.appendLocalUser("hi", turnId: "t")
