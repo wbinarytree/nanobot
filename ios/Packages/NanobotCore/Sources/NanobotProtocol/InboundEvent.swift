@@ -27,6 +27,10 @@ public enum InboundEvent: Sendable, Equatable {
     case retryStatus(chatId: String, state: String, errorKind: String)
     case recoveryState(chatId: String, status: String, recoveryId: String)
     case response(WebUIResponse)
+    /// Another client changed the shared list preferences; carries the whole saved document.
+    case sidebarStateUpdated(JSONValue)
+    /// Chats were archived, restored or deleted elsewhere: list them again.
+    case sessionsChanged
     case error(chatId: String?, detail: String?, turnId: String?, requestId: String?)
     case unknown(String)
 
@@ -45,7 +49,7 @@ public enum InboundEvent: Sendable, Equatable {
         case .turnEnd(let end): end.chatId
         case .turnFailureNotice(let failure): failure.chatId
         case .error(let chatId, _, _, _): chatId
-        case .runtimeModelUpdated, .response, .unknown: nil
+        case .runtimeModelUpdated, .response, .sidebarStateUpdated, .sessionsChanged, .unknown: nil
         }
     }
 
@@ -331,6 +335,10 @@ extension InboundEvent: Decodable {
         var recoveryId: String
     }
 
+    private struct SidebarUpdate: Decodable {
+        var state: JSONValue
+    }
+
     private struct Failure: Decodable {
         var chatId: String?
         var detail: String?
@@ -395,6 +403,10 @@ extension InboundEvent: Decodable {
             self = .recoveryState(chatId: recovery.chatId, status: recovery.status, recoveryId: recovery.recoveryId)
         case "webui_response":
             self = .response(try WebUIResponse(from: decoder))
+        case "sidebar_state_updated":
+            self = .sidebarStateUpdated(try SidebarUpdate(from: decoder).state)
+        case "sessions_changed":
+            self = .sessionsChanged
         case "error":
             let failure = try Failure(from: decoder)
             self = .error(

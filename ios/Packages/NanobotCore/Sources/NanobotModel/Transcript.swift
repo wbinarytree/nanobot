@@ -246,7 +246,7 @@ public struct Transcript: Sendable, Equatable {
         case .error(_, let detail, let turnId, _):
             append(.notice(detail ?? "The gateway rejected the request", isFailure: true), turnId: turnId)
         case .ready, .attached, .historyInvalidated, .sessionUpdated, .turnModelUpdated, .runtimeModelUpdated,
-             .retryStatus, .recoveryState, .response, .unknown:
+             .retryStatus, .recoveryState, .response, .sidebarStateUpdated, .sessionsChanged, .unknown:
             break
         }
     }

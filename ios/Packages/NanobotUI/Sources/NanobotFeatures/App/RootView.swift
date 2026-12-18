@@ -22,7 +22,8 @@ public struct RootView: View {
             }
         }
         .animation(.smooth(duration: 0.35), value: app.workspace == nil)
-        .tint(Palette.brand)
+        // The WebUI's accent is its ink (`--primary`); orange stays for the cat and live marks.
+        .tint(Palette.ink)
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active: app.workspace?.resume()
