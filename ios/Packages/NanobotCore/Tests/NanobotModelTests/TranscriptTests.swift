@@ -248,19 +248,75 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
 }
 
 @Suite struct SessionTests {
-    @Test func groupsByRecencyWithRunningChatsFirst() {
-        let calendar = Calendar(identifier: .gregorian)
-        let now = Date(timeIntervalSince1970: 1_797_000_000)
-        let day: TimeInterval = 86_400
-        let sessions = [
-            SessionSummary(key: "a", chatId: "a", lastActivity: now - 30 * day),
-            SessionSummary(key: "b", chatId: "b", lastActivity: now - 60),
-            SessionSummary(key: "c", chatId: "c", lastActivity: now - 3 * day),
-            SessionSummary(key: "d", chatId: "d", lastActivity: now - 2 * day, isRunning: true),
-        ]
-        let groups = SessionSection.group(sessions, now: now, calendar: calendar)
-        #expect(groups.map(\.section) == [.running, .today, .week, .older])
-        #expect(groups.map { $0.sessions.map(\.chatId) } == [["d"], ["b"], ["c"], ["a"]])
+    private static let now = Date(timeIntervalSince1970: 1_797_000_000)
+
+    private static func topic(
+        _ id: String, minutesAgo: Double, project: String = "", running: Bool = false, waiting: Bool = false,
+        archived: Bool = false, title: String = ""
+    ) -> SessionSummary {
+        SessionSummary(
+            key: "websocket:\(id)", chatId: id, title: title, preview: "about \(id)", lastActivity: now - minutesAgo * 60,
+            isRunning: running, needsAttention: waiting, archived: archived, projectPath: project)
+    }
+
+    @Test func arrangesTopicsLikeTheWebUIOverview() {
+        let sidebar = SidebarState(document: .object([
+            "pinned_keys": .array([.string("websocket:old")]),
+            "title_overrides": .object(["websocket:new": .string("Renamed")]),
+            "project_name_overrides": .object(["/code/app": .string("App")]),
+        ]))
+        let catalog = TopicCatalog(
+            sessions: [
+                Self.topic("new", minutesAgo: 1),
+                Self.topic("old", minutesAgo: 600),
+                Self.topic("busy", minutesAgo: 30, running: true),
+                Self.topic("stuck", minutesAgo: 40, waiting: true),
+                Self.topic("app", minutesAgo: 5, project: "/code/app/"),
+                Self.topic("done", minutesAgo: 2, archived: true),
+            ],
+            sidebar: sidebar, automationCounts: ["websocket:old": 2], defaultProjectPath: "/home/workspace")
+        #expect(catalog.open.map(\.id) == ["stuck", "busy", "old", "new", "app"])
+        #expect(catalog.live.map(\.id) == ["stuck", "busy"])
+        #expect(catalog.topic(for: "new")?.title == "Renamed")
+        #expect(catalog.topic(for: "old")?.automationCount == 2)
+        // Every project: live topics show only above the projects, and the general project leads.
+        let all = catalog.sections(in: .all)
+        #expect(all.map(\.project.name) == ["Topics", "App"])
+        #expect(all.map { $0.topics.map(\.id) } == [["old", "new"], ["app"]])
+        #expect(all[0].archivedCount == 1)
+        // One project: its live topics stay in it.
+        #expect(catalog.sections(in: .project(TopicProject.generalId)).first?.topics.map(\.id) == ["stuck", "busy", "old", "new"])
+        #expect(catalog.tabs(archived: false).map(\.name) == ["Topics", "App"])
+        #expect(catalog.tabs(archived: true).map(\.name) == ["Topics"])
+        #expect(catalog.archived(in: .all).map(\.id) == ["done"])
+        #expect(catalog.sections(in: .all, matching: "Renamed").flatMap(\.topics).map(\.id) == ["new"])
+    }
+
+    @Test func pinsAndRenamesKeepTheRestOfTheSharedDocument() {
+        let original = SidebarState(document: .object([
+            "pinned_keys": .array([.string("a")]),
+            "workbench": .object(["version": .number(1)]),
+        ]))
+        let changed = original.pinning("b", true).pinning("a", false).renaming("b", to: "  Plans ").renaming("c", to: " ")
+        #expect(changed.pinnedKeys == ["b"])
+        #expect(changed.titleOverrides == ["b": "Plans"])
+        #expect(changed.document["workbench"] == .object(["version": .number(1)]))
+        #expect(changed.renaming("b", to: "").titleOverrides.isEmpty)
+    }
+
+    @Test func titlesFallBackToAShortPreview() {
+        let long = String(repeating: "word ", count: 20)
+        #expect(TopicCatalog.title(of: SessionSummary(key: "k", chatId: "k", preview: "  two\nlines "), override: nil) == "two lines")
+        #expect(TopicCatalog.title(of: SessionSummary(key: "k", chatId: "k", preview: long), override: nil).count == 58)
+        #expect(TopicCatalog.title(of: SessionSummary(key: "k", chatId: "k"), override: nil) == "New topic")
+    }
+
+    @Test func formatsAgesAndElapsedTimeLikeTheWebUI() {
+        let locale = Locale(identifier: "en_US")
+        #expect(TopicAge.text(since: Self.now - 86_400 * 1.5, now: Self.now, locale: locale) == "yesterday")
+        #expect(TopicAge.text(since: Self.now - 300, now: Self.now, locale: locale) == "5 min. ago")
+        #expect(TopicAge.elapsed(since: Self.now - 187, now: Self.now) == "3m 07s")
+        #expect(TopicAge.elapsed(since: Self.now - 3_960, now: Self.now) == "1h 6m")
     }
 
     @Test func suggestsCommandsOnlyWhileTypingOne() {

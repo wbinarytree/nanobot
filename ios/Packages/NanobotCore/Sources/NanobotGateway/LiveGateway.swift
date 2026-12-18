@@ -51,6 +51,18 @@ public final class LiveGateway: GatewayService {
     public func sessions() async throws -> [SessionSummary] { try await api.sessions() }
     public func history(chatId: String) async throws -> HistoryPage { try await api.history(chatId: chatId) }
     public func commands() async throws -> [SlashCommand] { try await api.commands() }
+    public func sidebarState() async throws -> SidebarState { try await api.sidebarState() }
+    public func automationCounts() async throws -> [String: Int] { try await api.automationCounts() }
+    public func defaultProjectPath() async throws -> String? { try await api.defaultProjectPath() }
+
+    public func updateSidebarState(_ state: SidebarState) async throws -> SidebarState {
+        let saved = try await request("sidebar.update", payload: ["state": state.document])
+        return saved.map(SidebarState.init(document:)) ?? state
+    }
+
+    public func setArchived(_ keys: [String], archived: Bool) async throws {
+        _ = try await request("sessions.archive", payload: ["keys": .array(keys.map(JSONValue.string)), "archived": .bool(archived)])
+    }
 
     public func newChat() async throws -> String {
         guard pendingNewChat == nil else { throw GatewayError.rejected("A new chat is already being created") }

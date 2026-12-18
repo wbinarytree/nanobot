@@ -6,14 +6,24 @@ public struct SessionSummary: Sendable, Equatable, Identifiable, Hashable {
     public var chatId: String
     public var title: String
     public var preview: String
+    /// The gateway's `updated_at`, else `created_at`: what the WebUI ages a topic by.
     public var lastActivity: Date?
     public var isRunning: Bool
+    /// When the running turn started, for the list's elapsed time.
+    public var runStartedAt: Date?
     /// The last turn ended waiting on the user, e.g. after a failed model request.
     public var needsAttention: Bool
+    public var archived: Bool
+    /// The chat's project folder; empty or the gateway's default workspace means the general project.
+    public var projectPath: String
+    public var projectName: String
+    /// The gateway's short name for the chat, shown as `@name`.
+    public var handle: String
 
     public init(
         key: String, chatId: String, title: String = "", preview: String = "", lastActivity: Date? = nil,
-        isRunning: Bool = false, needsAttention: Bool = false
+        isRunning: Bool = false, runStartedAt: Date? = nil, needsAttention: Bool = false, archived: Bool = false,
+        projectPath: String = "", projectName: String = "", handle: String = ""
     ) {
         self.key = key
         self.chatId = chatId
@@ -21,13 +31,18 @@ public struct SessionSummary: Sendable, Equatable, Identifiable, Hashable {
         self.preview = preview
         self.lastActivity = lastActivity
         self.isRunning = isRunning
+        self.runStartedAt = runStartedAt
         self.needsAttention = needsAttention
+        self.archived = archived
+        self.projectPath = projectPath
+        self.projectName = projectName
+        self.handle = handle
     }
 
     public var id: String { chatId }
     public var displayTitle: String {
         let text = title.isEmpty ? preview : title
-        return text.isEmpty ? "New chat" : text
+        return text.isEmpty ? "New topic" : text
     }
 }
 
@@ -67,39 +82,5 @@ public struct SlashCommand: Sendable, Equatable, Identifiable, Hashable {
         guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
         let prefix = draft.lowercased()
         return commands.filter { $0.command.lowercased().hasPrefix(prefix) && $0.command.lowercased() != prefix }
-    }
-}
-
-/// Chat-list sections by recency, with running chats first.
-public enum SessionSection: Sendable, Hashable, CaseIterable {
-    case running, today, yesterday, week, older
-
-    public var title: String {
-        switch self {
-        case .running: "Running"
-        case .today: "Today"
-        case .yesterday: "Yesterday"
-        case .week: "Previous 7 days"
-        case .older: "Older"
-        }
-    }
-
-    public static func group(
-        _ sessions: [SessionSummary], now: Date = .now, calendar: Calendar = .current
-    ) -> [(section: SessionSection, sessions: [SessionSummary])] {
-        let sorted = sessions.sorted { ($0.lastActivity ?? .distantPast) > ($1.lastActivity ?? .distantPast) }
-        let grouped = Dictionary(grouping: sorted) { section(for: $0, now: now, calendar: calendar) }
-        return allCases.compactMap { section in grouped[section].map { (section, $0) } }
-    }
-
-    static func section(for session: SessionSummary, now: Date, calendar: Calendar) -> SessionSection {
-        if session.isRunning { return .running }
-        guard let date = session.lastActivity else { return .older }
-        if calendar.isDate(date, inSameDayAs: now) { return .today }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
-            return .yesterday
-        }
-        if let week = calendar.date(byAdding: .day, value: -7, to: now), date >= week { return .week }
-        return .older
     }
 }
