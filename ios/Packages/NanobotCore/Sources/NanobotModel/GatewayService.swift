@@ -88,9 +88,19 @@ public protocol GatewayService: AnyObject, Sendable {
     /// Each call is an independent subscription to every event on the shared socket.
     func events() -> AsyncStream<InboundEvent>
 
+    /// Every WebSocket chat, archived ones included.
     func sessions() async throws -> [SessionSummary]
     func history(chatId: String) async throws -> HistoryPage
     func commands() async throws -> [SlashCommand]
+    /// Pins, renames and project names, shared with the WebUI.
+    func sidebarState() async throws -> SidebarState
+    /// Replaces the shared document; returns it as the gateway saved it.
+    func updateSidebarState(_ state: SidebarState) async throws -> SidebarState
+    /// Automations per chat key.
+    func automationCounts() async throws -> [String: Int]
+    /// The gateway's default workspace, whose chats form the general project.
+    func defaultProjectPath() async throws -> String?
+    func setArchived(_ keys: [String], archived: Bool) async throws
 
     func newChat() async throws -> String
     /// Returns once the gateway has subscribed this socket to the chat, so a history page read

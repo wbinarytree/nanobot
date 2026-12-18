@@ -67,7 +67,7 @@ public final class Workspace {
             sessions.insertNew(chatId: chatId)
             selection = chatId
         } catch {
-            toast = ToastMessage("Couldn't start a chat. \(error.localizedDescription)")
+            toast = ToastMessage("Couldn't start a topic. \(error.localizedDescription)")
         }
     }
 
@@ -77,7 +77,37 @@ public final class Workspace {
         do {
             try await sessions.delete(session)
         } catch {
-            toast = ToastMessage("Couldn't delete the chat. \(error.localizedDescription)")
+            toast = ToastMessage("Couldn't delete the topic. \(error.localizedDescription)")
+        }
+    }
+
+    public func delete(_ topics: [Topic]) async {
+        for topic in topics { await delete(topic.session) }
+    }
+
+    public func setArchived(_ topics: [Topic], archived: Bool) async {
+        if archived, let selection, topics.contains(where: { $0.id == selection }) { self.selection = nil }
+        do {
+            try await sessions.setArchived(topics.map(\.key), archived: archived)
+        } catch {
+            let action = archived ? "archive" : "restore"
+            toast = ToastMessage("Couldn't \(action) \(topics.count == 1 ? "the topic" : "the topics"). \(error.localizedDescription)")
+        }
+    }
+
+    public func setPinned(_ topic: Topic, _ pinned: Bool) async {
+        do {
+            try await sessions.setPinned(topic.key, pinned)
+        } catch {
+            toast = ToastMessage("Couldn't \(pinned ? "pin" : "unpin") the topic. \(error.localizedDescription)")
+        }
+    }
+
+    public func rename(_ topic: Topic, to title: String) async {
+        do {
+            try await sessions.rename(topic.key, to: title)
+        } catch {
+            toast = ToastMessage("Couldn't rename the topic. \(error.localizedDescription)")
         }
     }
 

@@ -19,22 +19,33 @@ import Testing
         }
     }
 
-    @Test func listsActiveWebSocketChatsOnly() throws {
+    @Test func listsWebSocketChatsWithTheirProjectAndArchive() throws {
         let data = Data("""
             {"sessions":[
-              {"key":"websocket:a","title":"","preview":"hello","conversation_activity_ms":1797024104691,
-               "run_started_at":null,"archived":false,"recovery_state":{"status":"awaiting_user"}},
-              {"key":"websocket:b","title":"Old","archived":true},
+              {"key":"websocket:a","title":"","preview":"hello","created_at":"2026-12-17T20:08:12.844402",
+               "updated_at":"2026-12-17T20:24:08.557000","run_started_at":null,"archived":false,
+               "recovery_state":{"status":"awaiting_user"},
+               "workspace_scope":{"project_path":"/code/app","project_name":"app"},"handle":{"id":"h1","name":"peti"}},
+              {"key":"websocket:b","title":"Old","created_at":"2026-12-13T15:17:53Z","archived":true},
               {"key":"telegram:42","title":"Elsewhere"},
               {"key":"websocket:c","title":"Busy","run_started_at":1797024102.8}
             ]}
             """.utf8)
         let sessions = try GatewayAPI.sessions(from: data)
-        #expect(sessions.map(\.chatId) == ["a", "c"])
+        #expect(sessions.map(\.chatId) == ["a", "b", "c"])
         #expect(sessions[0].displayTitle == "hello")
         #expect(sessions[0].needsAttention)
-        #expect(sessions[0].lastActivity == Date(timeIntervalSince1970: 1797024104.691))
-        #expect(sessions.map(\.isRunning) == [false, true])
+        #expect(sessions[0].projectPath == "/code/app")
+        #expect(sessions[0].handle == "peti")
+        #expect(sessions.map(\.archived) == [false, true, false])
+        #expect(sessions.map(\.isRunning) == [false, false, true])
+        #expect(sessions[2].runStartedAt == Date(timeIntervalSince1970: 1797024102.8))
+        // Zone-less times are the gateway's local time, as the WebUI reads them.
+        let local = DateComponents(
+            calendar: Calendar(identifier: .gregorian), timeZone: .current,
+            year: 2026, month: 12, day: 17, hour: 20, minute: 24, second: 8).date!
+        #expect(abs(sessions[0].lastActivity!.timeIntervalSince(local) - 0.557) < 0.001)
+        #expect(sessions[1].lastActivity == Date(timeIntervalSince1970: 1797175073))
     }
 
     @Test func decodesEventHistoryPages() throws {

@@ -28,9 +28,26 @@ public actor GatewayAPI {
         return credentials
     }
 
-    /// WebSocket chats only: other channels' sessions are not attachable from this client.
+    /// WebSocket chats only, archived ones included: other channels' sessions are not attachable here.
     public func sessions() async throws -> [SessionSummary] {
         try Self.sessions(from: await get("/api/sessions"))
+    }
+
+    public func sidebarState() async throws -> SidebarState {
+        SidebarState(document: try JSONDecoder().decode(JSONValue.self, from: await get("/api/webui/sidebar-state")))
+    }
+
+    public func automationCounts() async throws -> [String: Int] {
+        struct Payload: Decodable { var counts: [String: Int] }
+        return try JSONDecoder().decode(Payload.self, from: await get("/api/webui/automations/counts")).counts
+    }
+
+    public func defaultProjectPath() async throws -> String? {
+        struct Payload: Decodable {
+            struct Scope: Decodable { var projectPath: String? }
+            var defaultScope: Scope?
+        }
+        return try Wire.decoder.decode(Payload.self, from: await get("/api/workspaces")).defaultScope?.projectPath
     }
 
     public func history(chatId: String) async throws -> HistoryPage {
@@ -103,19 +120,24 @@ extension GatewayAPI {
     static func sessions(from data: Data) throws -> [SessionSummary] {
         struct Payload: Decodable {
             struct Recovery: Decodable { var status: String? }
+            struct Scope: Decodable { var projectPath: String?; var projectName: String? }
+            struct Handle: Decodable { var name: String? }
             struct Session: Decodable {
                 var key: String
                 var title: String?
                 var preview: String?
-                var conversationActivityMs: Double?
+                var createdAt: String?
+                var updatedAt: String?
                 var runStartedAt: Double?
                 var archived: Bool?
                 var recoveryState: Recovery?
+                var workspaceScope: Scope?
+                var handle: Handle?
             }
             var sessions: [Session]
         }
         return try Wire.decoder.decode(Payload.self, from: data).sessions.compactMap { session in
-            guard session.key.hasPrefix("websocket:"), session.archived != true else { return nil }
+            guard session.key.hasPrefix("websocket:") else { return nil }
             let chatId = String(session.key.dropFirst("websocket:".count))
             guard !chatId.isEmpty else { return nil }
             return SessionSummary(
@@ -123,11 +145,31 @@ extension GatewayAPI {
                 chatId: chatId,
                 title: session.title ?? "",
                 preview: session.preview ?? "",
-                lastActivity: session.conversationActivityMs.map { Date(timeIntervalSince1970: $0 / 1000) },
+                lastActivity: timestamp(session.updatedAt) ?? timestamp(session.createdAt),
                 isRunning: session.runStartedAt != nil,
-                needsAttention: session.recoveryState?.status == "awaiting_user"
+                runStartedAt: session.runStartedAt.map { Date(timeIntervalSince1970: $0) },
+                needsAttention: session.recoveryState?.status == "awaiting_user",
+                archived: session.archived == true,
+                projectPath: session.workspaceScope?.projectPath ?? "",
+                projectName: session.workspaceScope?.projectName ?? "",
+                handle: session.handle?.name ?? ""
             )
         }
+    }
+
+    /// The gateway writes local times without a zone (`datetime.now().isoformat()`), which the
+    /// WebUI reads as local time too; an explicit zone wins when present.
+    static func timestamp(_ text: String?) -> Date? {
+        guard let text, !text.isEmpty else { return nil }
+        if let date = try? Date(text, strategy: .iso8601) { return date }
+        let parts = text.split(separator: ".", maxSplits: 1)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        guard let whole = formatter.date(from: String(parts[0])) else { return nil }
+        let fraction = parts.count > 1 ? Double("0." + parts[1].prefix(while: \.isNumber)) ?? 0 : 0
+        return whole.addingTimeInterval(fraction)
     }
 
     static func historyPage(from data: Data) throws -> HistoryPage {

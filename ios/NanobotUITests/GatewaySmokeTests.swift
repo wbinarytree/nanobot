@@ -18,7 +18,7 @@ final class GatewaySmokeTests: XCTestCase {
         app.launchEnvironment = ["NANOBOT_GATEWAY_URL": url, "NANOBOT_GATEWAY_PASSWORD": password]
         app.launch()
 
-        let newChat = app.buttons["New chat"]
+        let newChat = app.buttons["New topic"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 15))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 15)
         attach(app, "chats")
@@ -41,7 +41,9 @@ final class GatewaySmokeTests: XCTestCase {
         attach(app, "chat")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.staticTexts[prompt].waitForExistence(timeout: 10), "new chat is listed with its prompt")
+        // The gateway titles the topic from the prompt; the list shows that title.
+        let listed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'smoke test'")).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: 15), "new topic is listed")
     }
 
     @MainActor

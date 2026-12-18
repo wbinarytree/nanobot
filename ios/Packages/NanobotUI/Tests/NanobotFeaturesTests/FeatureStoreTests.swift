@@ -70,6 +70,25 @@ final class FakeGateway: GatewayService {
         heldListings = []
     }
     func commands() async throws -> [SlashCommand] { [SlashCommand(command: "/stop", title: "Stop", description: "")] }
+    var sidebar = SidebarState()
+    var sidebarError: GatewayError?
+    private(set) var archivedCalls: [(keys: [String], archived: Bool)] = []
+    var archiveError: GatewayError?
+    func sidebarState() async throws -> SidebarState { sidebar }
+    func automationCounts() async throws -> [String: Int] { [:] }
+    func defaultProjectPath() async throws -> String? { nil }
+
+    func updateSidebarState(_ state: SidebarState) async throws -> SidebarState {
+        if let sidebarError { throw sidebarError }
+        sidebar = state
+        return state
+    }
+
+    func setArchived(_ keys: [String], archived: Bool) async throws {
+        if let archiveError { throw archiveError }
+        archivedCalls.append((keys, archived))
+        for index in listed.indices where keys.contains(listed[index].key) { listed[index].archived = archived }
+    }
     func newChat() async throws -> String { "fresh" }
     func attach(chatId: String) async throws { attached.append(chatId) }
 
@@ -257,7 +276,7 @@ private func settle() async {
         let workspace = Workspace(gateway: gateway)
         await workspace.newChat()
         #expect(workspace.selection == "fresh")
-        #expect(workspace.sessions.session(for: "fresh")?.displayTitle == "New chat")
+        #expect(workspace.sessions.session(for: "fresh")?.displayTitle == "New topic")
 
         await workspace.sessions.load()
         #expect(workspace.sessions.session(for: "fresh") != nil, "kept until the gateway lists it")
@@ -271,10 +290,60 @@ private func settle() async {
         gateway.emit(.messageAccepted(MessageAccepted(chatId: "c", turnId: "t", startsTurn: true)))
         await settle()
         #expect(workspace.sessions.session(for: "c")?.isRunning == true)
-        #expect(workspace.sessions.sections.map(\.section) == [.running])
+        #expect(workspace.sessions.catalog.live.map(\.id) == ["c"])
+        #expect(workspace.sessions.catalog.sections(in: .all).isEmpty, "shown once, above the projects")
         gateway.emit(.turnEnd(TurnEnd(chatId: "c", turnId: "t")))
         await settle()
         #expect(workspace.sessions.session(for: "c")?.isRunning == false)
+    }
+
+    @Test func archivingMovesTopicsAtOnceAndBackIfTheGatewayRefuses() async {
+        let gateway = FakeGateway()
+        let a = SessionSummary(key: "websocket:a", chatId: "a", title: "A")
+        let b = SessionSummary(key: "websocket:b", chatId: "b", title: "B")
+        gateway.listed = [a, b]
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        workspace.selection = "a"
+        workspace.sessions.selection = ["websocket:a", "websocket:b"]
+        let topics = workspace.sessions.catalog.open
+
+        await workspace.setArchived(topics, archived: true)
+        #expect(gateway.archivedCalls.map(\.keys) == [["websocket:a", "websocket:b"]])
+        #expect(workspace.sessions.catalog.open.isEmpty)
+        #expect(workspace.sessions.catalog.archived(in: .all).count == 2)
+        #expect(workspace.sessions.selection.isEmpty)
+        #expect(workspace.selection == nil, "an archived topic closes")
+
+        gateway.archiveError = .rejected("No")
+        await workspace.setArchived(workspace.sessions.catalog.archived(in: .all), archived: false)
+        #expect(workspace.sessions.catalog.open.isEmpty, "moved back when refused")
+        #expect(workspace.toast != nil)
+    }
+
+    @Test func pinsAndRenamesSaveTheSharedDocumentAndFollowOtherClients() async {
+        let gateway = FakeGateway()
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")]
+        gateway.sidebar = SidebarState(document: .object(["view": .object(["sort": .string("updated_desc")])]))
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        let topic = try! #require(workspace.sessions.catalog.topic(for: "c"))
+
+        await workspace.setPinned(topic, true)
+        await workspace.rename(topic, to: "Plans")
+        #expect(gateway.sidebar.pinnedKeys == ["websocket:c"])
+        #expect(gateway.sidebar.document["view"] != nil, "fields the app does not use go back unchanged")
+        #expect(workspace.sessions.catalog.topic(for: "c")?.title == "Plans")
+        #expect(workspace.sessions.catalog.topic(for: "c")?.pinned == true)
+
+        gateway.emit(.sidebarStateUpdated(.object(["title_overrides": .object(["websocket:c": .string("From the WebUI")])])))
+        await settle()
+        #expect(workspace.sessions.catalog.topic(for: "c")?.title == "From the WebUI")
+
+        gateway.sidebarError = .rejected("No")
+        await workspace.rename(topic, to: "Lost")
+        #expect(workspace.sessions.catalog.topic(for: "c")?.title == "From the WebUI", "restored when refused")
+        #expect(workspace.toast != nil)
     }
 
     @Test func deletingTheOpenChatClearsTheSelection() async {

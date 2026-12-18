@@ -12,6 +12,9 @@ public final class DemoGateway: GatewayService {
     public let defaultModelName: String? = "anthropic/claude-sonnet-5-5"
 
     private var list: [SessionSummary]
+    private var sidebar = SidebarState(document: .object([
+        "pinned_keys": .array([.string("websocket:brief")]),
+    ]))
     private var histories: [String: [InboundEvent]]
     private var active: [String: String] = [:]
     private var subscribers: [UUID: AsyncStream<InboundEvent>.Continuation] = [:]
@@ -22,15 +25,18 @@ public final class DemoGateway: GatewayService {
         func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
         list = [
             SessionSummary(key: "websocket:tests", chatId: "tests", title: "Speed up the WebUI test suite",
-                           preview: "Found it: thread-view tests were waiting on real timers.", lastActivity: ago(12)),
+                           preview: "Found it: thread-view tests were waiting on real timers.", lastActivity: ago(12),
+                           projectPath: "/Users/demo/code/nanobot", projectName: "nanobot", handle: "tavi"),
             SessionSummary(key: "websocket:flaky", chatId: "flaky", title: "Flaky websocket reconnect test",
-                           preview: "Running the test 50 times to catch the failure", lastActivity: ago(1), isRunning: true),
+                           preview: "Running the test 50 times to catch the failure", lastActivity: ago(1), isRunning: true,
+                           runStartedAt: ago(2.5), projectPath: "/Users/demo/code/nanobot", projectName: "nanobot", handle: "rook"),
             SessionSummary(key: "websocket:brief", chatId: "brief", title: "Morning briefing",
                            preview: "Three meetings today; the design review moved to 3 PM.", lastActivity: ago(190)),
             SessionSummary(key: "websocket:duck", chatId: "duck", title: "SQLite or DuckDB for gateway logs?",
                            preview: "For append-heavy logs with ad-hoc analytics, DuckDB wins on scans.", lastActivity: ago(60 * 26)),
             SessionSummary(key: "websocket:hike", chatId: "hike", title: "Weekend hike on Lantau",
-                           preview: "Sunset Peak from Pak Kung Au: 3.5 hours with a ferry back from Mui Wo.", lastActivity: ago(60 * 24 * 3)),
+                           preview: "Sunset Peak from Pak Kung Au: 3.5 hours with a ferry back from Mui Wo.", lastActivity: ago(60 * 24 * 3),
+                           archived: true),
             SessionSummary(key: "websocket:notes", chatId: "notes", title: "Draft release notes for 0.5.1",
                            preview: "Model provider request failed.", lastActivity: ago(60 * 24 * 12), needsAttention: true),
         ]
@@ -72,6 +78,18 @@ public final class DemoGateway: GatewayService {
     }
 
     public func sessions() async throws -> [SessionSummary] { list }
+    public func sidebarState() async throws -> SidebarState { sidebar }
+    public func automationCounts() async throws -> [String: Int] { ["websocket:brief": 1] }
+    public func defaultProjectPath() async throws -> String? { "/Users/demo/.nanobot/workspace" }
+
+    public func updateSidebarState(_ state: SidebarState) async throws -> SidebarState {
+        sidebar = state
+        return state
+    }
+
+    public func setArchived(_ keys: [String], archived: Bool) async throws {
+        for index in list.indices where keys.contains(list[index].key) { list[index].archived = archived }
+    }
 
     public func history(chatId: String) async throws -> HistoryPage {
         try await Task.sleep(for: .milliseconds(250))

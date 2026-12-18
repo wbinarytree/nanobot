@@ -29,6 +29,17 @@ private func frame(_ envelope: OutboundEnvelope) throws -> [String: Any] {
         }
     }
 
+    @Test func decodesSharedListChanges() throws {
+        let update = try event(#"{"event":"sidebar_state_updated","state":{"pinned_keys":["websocket:a"],"title_overrides":{"websocket:a":"Plans"}}}"#)
+        guard case .sidebarStateUpdated(let state) = update else {
+            Issue.record("decoded \(update)")
+            return
+        }
+        // The document goes back to the gateway as it came, so its keys must stay snake_case.
+        #expect(state["pinned_keys"] == .array([.string("websocket:a")]))
+        #expect(try event(#"{"event":"sessions_changed"}"#) == .sessionsChanged)
+    }
+
     @Test func decodesTurnLifecycle() throws {
         #expect(try event(#"{"event":"message_accepted","chat_id":"c","turn_id":"t","starts_turn":true}"#)
             == .messageAccepted(MessageAccepted(chatId: "c", turnId: "t", startsTurn: true)))
