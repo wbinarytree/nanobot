@@ -40,7 +40,8 @@ struct ActivityCard: View {
             }
             if !notes.isEmpty && (isExpanded || calls.isEmpty) {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(notes, id: \.self) { note in
+                    // The same progress line can repeat, so its position is its identity.
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                         Text(note)
                             .font(.footnote)
                             .foregroundStyle(.secondary)

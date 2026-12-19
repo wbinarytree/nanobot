@@ -16,7 +16,8 @@ let package = Package(
     targets: [
         // Palette, typography, Markdown, and reusable components.
         .target(name: "NanobotDesign", resources: [.process("Resources")]),
-        // Screens and their stores; no wire format, no networking.
+        // Screens and their stores. They read gateway events as NanobotProtocol decodes them, the
+        // frames the WebUI reads too, but never encode, send, or connect: that goes through the port.
         .target(
             name: "NanobotFeatures",
             dependencies: [

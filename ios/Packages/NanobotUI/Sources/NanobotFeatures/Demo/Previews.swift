@@ -9,7 +9,7 @@ extension AppEnvironment {
     }
 }
 
-#Preview("Chats") {
+#Preview("Topics") {
     RootView(app: AppStore(gateway: DemoGateway(), environment: .demo))
 }
 
