@@ -34,11 +34,16 @@ public final class SessionsStore {
     @ObservationIgnored private var deletedAfter: [String: Int] = [:]
     /// Archive changes the gateway has not confirmed, by chat key.
     @ObservationIgnored private var archiving: [String: Bool] = [:]
+    /// Confirmed archive changes, with the number of listings started before the gateway confirmed:
+    /// those may still show the old state.
+    @ObservationIgnored private var archivedAfter: [String: (archived: Bool, listing: Int)] = [:]
     @ObservationIgnored private var listingsStarted = 0
     @ObservationIgnored private var listingShown = 0
     @ObservationIgnored private var refresh: Task<Void, Never>?
     /// Sidebar edits not yet saved: a broadcast of an older document must not undo them.
     @ObservationIgnored private var sidebarWrites = 0
+    /// Listings started before the last sidebar save was confirmed, which may hold the older document.
+    @ObservationIgnored private var sidebarSavedAfter = 0
 
     init(gateway: any GatewayService) {
         self.gateway = gateway
@@ -54,29 +59,36 @@ public final class SessionsStore {
         sessions.first { $0.chatId == chatId }
     }
 
+    /// The title the list shows, so a rename in any client shows here too.
+    public func title(for chatId: String) -> String {
+        guard let session = session(for: chatId) else { return "New topic" }
+        return TopicCatalog.title(of: session, override: sidebar.titleOverrides[session.key])
+    }
+
     public func load() async {
         listingsStarted += 1
         let listing = listingsStarted
-        // The extras only decorate the list; a gateway without them still lists its chats.
-        async let sidebar = try? gateway.sidebarState()
-        async let counts = try? gateway.automationCounts()
-        async let projectPath = try? gateway.defaultProjectPath()
+        // Pins, renames and projects are part of the list, as in the WebUI: no partial listings.
+        async let listedSessions = gateway.sessions()
+        async let sidebarState = gateway.sidebarState()
+        async let counts = gateway.automationCounts()
+        async let projectPath = gateway.defaultProjectPath()
         do {
-            let listed = try await gateway.sessions()
-            let (loadedSidebar, loadedCounts, loadedPath) = await (sidebar, counts, projectPath)
+            let (listed, loadedSidebar, loadedCounts, loadedPath) = try await (listedSessions, sidebarState, counts, projectPath)
             // Listings can finish out of order; an older one must not replace a newer one.
             guard listing > listingShown else { return }
             listingShown = listing
-            if let loadedSidebar, sidebarWrites == 0 { self.sidebar = loadedSidebar }
-            if let loadedCounts { automationCounts = loadedCounts }
-            if let loadedPath { defaultProjectPath = loadedPath }
+            if sidebarWrites == 0, listing > sidebarSavedAfter { sidebar = loadedSidebar }
+            automationCounts = loadedCounts
+            defaultProjectPath = loadedPath
             deletedAfter = deletedAfter.filter { $0.value >= listing }
+            archivedAfter = archivedAfter.filter { $0.value.listing >= listing }
             let known = Set(listed.map(\.chatId))
             created = created.filter { !known.contains($0.key) }
             sessions = (listed + created.values).compactMap { session in
                 guard !deleting.contains(session.chatId), deletedAfter[session.chatId] == nil else { return nil }
                 var session = session
-                if let archived = archiving[session.key] { session.archived = archived }
+                if let archived = archiving[session.key] ?? archivedAfter[session.key]?.archived { session.archived = archived }
                 return session
             }
             selection.formIntersection(sessions.map(\.key))
@@ -115,6 +127,7 @@ public final class SessionsStore {
         defer { for key in keys { archiving[key] = nil } }
         do {
             try await gateway.setArchived(keys, archived: archived)
+            for key in keys { archivedAfter[key] = (archived, listingsStarted) }
         } catch {
             mark(keys, archived: !archived)
             throw error
@@ -180,6 +193,7 @@ public final class SessionsStore {
         defer { sidebarWrites -= 1 }
         do {
             let saved = try await gateway.updateSidebarState(next)
+            sidebarSavedAfter = listingsStarted
             if sidebarWrites == 1 { sidebar = saved }
         } catch {
             if sidebar == next { sidebar = previous }

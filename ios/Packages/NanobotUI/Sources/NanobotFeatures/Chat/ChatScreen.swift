@@ -47,25 +47,25 @@ struct ChatScreen: View {
             }
             .animation(.snappy, value: isNearBottom)
         }
-        .navigationTitle(session?.displayTitle ?? "Chat")
+        .navigationTitle(workspace.sessions.title(for: store.chatId))
         .navigationSubtitle(workspace.modelName(for: store.chatId) ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("More", systemImage: "ellipsis") {
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.reload() } }
-                    if let session {
-                        ShareLink(item: transcriptText, subject: Text(session.displayTitle)) {
+                    if session != nil {
+                        ShareLink(item: transcriptText, subject: Text(workspace.sessions.title(for: store.chatId))) {
                             Label("Share Transcript", systemImage: "square.and.arrow.up")
                         }
                         Divider()
-                        Button("Delete Chat", systemImage: "trash", role: .destructive) { confirmsDelete = true }
+                        Button("Delete Topic", systemImage: "trash", role: .destructive) { confirmsDelete = true }
                     }
                 }
             }
         }
-        .confirmationDialog("Delete this chat?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("Delete Chat", role: .destructive) {
+        .confirmationDialog("Delete this topic?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+            Button("Delete Topic", role: .destructive) {
                 if let session { Task { await workspace.delete(session) } }
             }
         } message: {
@@ -85,7 +85,7 @@ struct ChatScreen: View {
                 .padding(.top, 120)
         case .failed(let reason):
             ContentUnavailableView {
-                Label("Couldn't open this chat", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                Label("Couldn't open this topic", systemImage: "bubble.left.and.exclamationmark.bubble.right")
             } description: {
                 Text(reason)
             } actions: {

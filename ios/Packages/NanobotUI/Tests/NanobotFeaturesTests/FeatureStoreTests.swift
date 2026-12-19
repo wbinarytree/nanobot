@@ -17,6 +17,7 @@ final class FakeGateway: GatewayService {
     var holdsDeletes = false
     private var heldDelete: CheckedContinuation<Void, Never>?
     private(set) var sent: [(text: String, chatId: String)] = []
+    private(set) var sentTurnIds: [String] = []
     private(set) var attached: [String] = []
     private(set) var deleted: [String] = []
     private(set) var historyReads = 0
@@ -69,7 +70,10 @@ final class FakeGateway: GatewayService {
         for listing in heldListings { listing.resume() }
         heldListings = []
     }
-    func commands() async throws -> [SlashCommand] { [SlashCommand(command: "/stop", title: "Stop", description: "")] }
+    func commands() async throws -> [SlashCommand] {
+        [SlashCommand(command: "/stop", title: "Stop", description: "", lifecycle: "stop_active_turn"),
+         SlashCommand(command: "/help", title: "Help", description: "")]
+    }
     var sidebar = SidebarState()
     var sidebarError: GatewayError?
     private(set) var archivedCalls: [(keys: [String], archived: Bool)] = []
@@ -95,6 +99,7 @@ final class FakeGateway: GatewayService {
     func send(_ text: String, chatId: String, turnId: String) async throws {
         if let sendError { throw sendError }
         sent.append((text, chatId))
+        sentTurnIds.append(turnId)
     }
 
     func deleteChat(_ session: SessionSummary) async throws {
@@ -156,7 +161,7 @@ private func settle() async {
         await settle()
         #expect(chat.draft == "again")
         #expect(chat.transcript.visibleRows.map(\.content) == [.user("run the tests")])
-        #expect(workspace.toast?.isError == true)
+        #expect(workspace.toast != nil)
     }
 
     /// The page and the socket overlap: what the page holds must not appear twice.
@@ -195,6 +200,93 @@ private func settle() async {
         gateway.emit(.delta(TextChunk(chatId: "c", text: "world", turnId: "t", turnSeq: 3, streamId: "s")))
         await settle()
         #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi"), .assistant("Hello world")])
+    }
+
+    /// Chunks sent while the socket was down are lost and never saved: the stream's end must bring
+    /// the saved text, even though the chunks this device saw began where the stream did.
+    @Test func aReconnectMidStreamReloadsTheSavedTextWhenTheStreamEnds() async {
+        let gateway = FakeGateway()
+        gateway.history["c"] = HistoryPage(
+            events: [.userMessage(UserMessage(chatId: "c", text: "hi", turnId: "t", turnSeq: 1))], activeTurnId: "t")
+        let workspace = Workspace(gateway: gateway)
+        workspace.selection = "c"
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "Hello ", turnId: "t", turnSeq: 2, streamId: "s")))
+        await settle()
+        // The socket drops while "wo" (seq 3) is sent; a new one comes up.
+        gateway.emit(.ready(chatId: "connection"))
+        await settle()
+        gateway.emit(.delta(TextChunk(chatId: "c", text: "rld", turnId: "t", turnSeq: 4, streamId: "s")))
+        await settle()
+        gateway.history["c"] = HistoryPage(events: [
+            .userMessage(UserMessage(chatId: "c", text: "hi", turnId: "t", turnSeq: 1)),
+            .streamEnd(StreamEnd(chatId: "c", text: "Hello world", turnId: "t", turnSeq: 5, streamId: "s", textFromSeq: 2)),
+            .turnEnd(TurnEnd(chatId: "c", turnId: "t", turnSeq: 6, outcome: "completed")),
+        ])
+        gateway.emit(.streamEnd(StreamEnd(chatId: "c", turnId: "t", turnSeq: 5, streamId: "s", textFromSeq: 2)))
+        await settle()
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi"), .assistant("Hello world")])
+    }
+
+    /// The gateway echoes a prompt to other devices only, so a page read before it saved the prompt
+    /// must not take the prompt off this one.
+    @Test func aPromptSentDuringAReloadStaysShown() async throws {
+        let gateway = FakeGateway()
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        gateway.holdsHistory = true
+        let reload = Task { await chat.reload() }
+        await settle()
+        chat.draft = "hello"
+        chat.send()
+        await settle()
+        gateway.releaseHistory(newestFirst: false)
+        await reload.value
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hello")])
+
+        // Saved and acknowledged: from now on the page shows it, once.
+        gateway.holdsHistory = false
+        let turnId = try #require(gateway.sentTurnIds.last)
+        gateway.emit(.messageAccepted(MessageAccepted(chatId: "c", turnId: turnId)))
+        gateway.history["c"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "c", text: "hello", turnId: turnId))])
+        await settle()
+        await chat.reload()
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hello")])
+    }
+
+    @Test func aPromptTheGatewayNeverGotReturnsToTheComposerAfterAReconnect() async {
+        let gateway = FakeGateway()
+        let workspace = Workspace(gateway: gateway)
+        workspace.selection = "c"
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        chat.draft = "lost"
+        chat.send()
+        await settle()
+        // No `message_accepted` came before the socket dropped, and the new page lacks the prompt.
+        gateway.emit(.ready(chatId: "connection"))
+        await settle()
+        #expect(chat.transcript.visibleRows.isEmpty)
+        #expect(chat.draft == "lost")
+        #expect(workspace.toast != nil)
+    }
+
+    /// As in the WebUI: `/stop` is the Stop button; anything else, commands and paths included, shows as sent.
+    @Test func stopIsTheStopButtonAndEverythingElseShowsAsSent() async {
+        let gateway = FakeGateway()
+        let workspace = Workspace(gateway: gateway)
+        await settle()
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        for text in ["/stop", "/help", "/etc/hosts: what's in it?"] {
+            chat.draft = text
+            chat.send()
+        }
+        await settle()
+        #expect(Set(gateway.sent.map(\.text)) == ["/stop", "/help", "/etc/hosts: what's in it?"])
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("/help"), .user("/etc/hosts: what's in it?")])
     }
 
     @Test func reloadsWhenAStreamEndsWithoutItsStart() async {
@@ -252,10 +344,8 @@ private func settle() async {
         let chat = workspace.chat(for: "c")
         await chat.open()
         chat.stop()
-        chat.draft = "/status"
-        chat.send()
         await settle()
-        #expect(gateway.sent.map(\.text) == ["/stop", "/status"])
+        #expect(gateway.sent.map(\.text) == ["/stop"])
         #expect(chat.transcript.rows.isEmpty)
     }
 
@@ -276,7 +366,7 @@ private func settle() async {
         let workspace = Workspace(gateway: gateway)
         await workspace.newChat()
         #expect(workspace.selection == "fresh")
-        #expect(workspace.sessions.session(for: "fresh")?.displayTitle == "New topic")
+        #expect(workspace.sessions.title(for: "fresh") == "New topic")
 
         await workspace.sessions.load()
         #expect(workspace.sessions.session(for: "fresh") != nil, "kept until the gateway lists it")
@@ -334,6 +424,7 @@ private func settle() async {
         #expect(gateway.sidebar.pinnedKeys == ["websocket:c"])
         #expect(gateway.sidebar.document["view"] != nil, "fields the app does not use go back unchanged")
         #expect(workspace.sessions.catalog.topic(for: "c")?.title == "Plans")
+        #expect(workspace.sessions.title(for: "c") == "Plans", "the open topic's title follows renames")
         #expect(workspace.sessions.catalog.topic(for: "c")?.pinned == true)
 
         gateway.emit(.sidebarStateUpdated(.object(["title_overrides": .object(["websocket:c": .string("From the WebUI")])])))
@@ -344,6 +435,37 @@ private func settle() async {
         await workspace.rename(topic, to: "Lost")
         #expect(workspace.sessions.catalog.topic(for: "c")?.title == "From the WebUI", "restored when refused")
         #expect(workspace.toast != nil)
+    }
+
+    @Test func aNewSocketReattachesOnlyTheTopicOnScreen() async {
+        let gateway = FakeGateway()
+        let workspace = Workspace(gateway: gateway)
+        await workspace.chat(for: "shown").open()
+        let hidden = workspace.chat(for: "hidden")
+        await hidden.open()
+        workspace.selection = "shown"
+        gateway.emit(.ready(chatId: "connection"))
+        await settle()
+        #expect(gateway.attached == ["shown", "hidden", "shown"])
+        // The other topic catches up when it opens again.
+        await hidden.open()
+        #expect(gateway.attached == ["shown", "hidden", "shown", "hidden"])
+    }
+
+    @Test func aListingStartedBeforeAPinCannotUndoIt() async throws {
+        let gateway = FakeGateway()
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")]
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        let topic = try #require(workspace.sessions.catalog.topic(for: "c"))
+        gateway.holdsListings = true
+        // This listing reads the sidebar before the pin is saved, and finishes after.
+        let stale = Task { await workspace.sessions.load() }
+        await settle()
+        await workspace.setPinned(topic, true)
+        gateway.releaseListings()
+        await stale.value
+        #expect(workspace.sessions.catalog.topic(for: "c")?.pinned == true)
     }
 
     @Test func deletingTheOpenChatClearsTheSelection() async {

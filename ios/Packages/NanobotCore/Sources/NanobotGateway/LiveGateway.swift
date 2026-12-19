@@ -65,7 +65,7 @@ public final class LiveGateway: GatewayService {
     }
 
     public func newChat() async throws -> String {
-        guard pendingNewChat == nil else { throw GatewayError.rejected("A new chat is already being created") }
+        guard pendingNewChat == nil else { throw GatewayError.rejected("A new topic is already being created") }
         let requestId = Self.requestId()
         // Wait before sending: `attached` can be handled before `send` returns.
         return try await withCheckedThrowingContinuation { continuation in
@@ -77,9 +77,9 @@ public final class LiveGateway: GatewayService {
                     settleNewChat(requestId, .failure(error))
                 }
             }
-            Task {
+            Task { [weak self] in
                 try? await Task.sleep(for: .seconds(15))
-                settleNewChat(requestId, .failure(GatewayError.timedOut))
+                self?.settleNewChat(requestId, .failure(GatewayError.timedOut))
             }
         }
     }
@@ -95,9 +95,9 @@ public final class LiveGateway: GatewayService {
                     settleAttach(chatId, only: id, .failure(error))
                 }
             }
-            Task {
+            Task { [weak self] in
                 try? await Task.sleep(for: .seconds(15))
-                settleAttach(chatId, only: id, .failure(GatewayError.timedOut))
+                self?.settleAttach(chatId, only: id, .failure(GatewayError.timedOut))
             }
         }
     }
@@ -115,7 +115,7 @@ public final class LiveGateway: GatewayService {
     /// with it, so the gateway holds it until they are confirmed, which the WebUI asks for.
     nonisolated static func checkDeleted(_ result: JSONValue?) throws {
         if result?["blocked_by_automations"] == .bool(true) {
-            throw GatewayError.rejected("Automations run in this chat. Delete it in the WebUI to review them first.")
+            throw GatewayError.rejected("Automations run in this topic. Delete it in the WebUI to review them first.")
         }
     }
 
@@ -132,9 +132,9 @@ public final class LiveGateway: GatewayService {
                     settleRequest(requestId, .failure(error))
                 }
             }
-            Task {
+            Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
-                settleRequest(requestId, .failure(GatewayError.timedOut))
+                self?.settleRequest(requestId, .failure(GatewayError.timedOut))
             }
         }
     }

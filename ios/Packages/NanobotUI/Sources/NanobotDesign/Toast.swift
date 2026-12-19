@@ -1,14 +1,12 @@
 import SwiftUI
 
-/// A short-lived notice for failures and confirmations that need no decision.
+/// A short-lived notice for a failure that needs no decision.
 public struct ToastMessage: Sendable, Equatable, Identifiable {
     public let id = UUID()
     public var text: String
-    public var isError: Bool
 
-    public init(_ text: String, isError: Bool = true) {
+    public init(_ text: String) {
         self.text = text
-        self.isError = isError
     }
 }
 
@@ -29,8 +27,8 @@ struct ToastModifier: ViewModifier {
                     Label {
                         Text(current.text).multilineTextAlignment(.leading)
                     } icon: {
-                        Image(systemName: current.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .foregroundStyle(current.isError ? Palette.danger : Palette.success)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Palette.danger)
                     }
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 16)
@@ -48,9 +46,6 @@ struct ToastModifier: ViewModifier {
                 }
             }
             .animation(.snappy, value: message)
-            .sensoryFeedback(trigger: message) { _, now in
-                guard let now else { return nil }
-                return now.isError ? .error : .success
-            }
+            .sensoryFeedback(trigger: message) { _, now in now == nil ? nil : .error }
     }
 }

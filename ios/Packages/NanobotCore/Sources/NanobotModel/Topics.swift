@@ -140,11 +140,20 @@ public struct TopicCatalog: Sendable, Equatable {
             }
             if topic.session.archived { sections[id]?.archivedCount += 1 } else { sections[id]?.topics.append(topic) }
         }
-        // The general project leads; the others follow their latest activity.
-        projects = order.compactMap { sections[$0] }.sorted { lhs, rhs in
-            if lhs.project.isGeneral != rhs.project.isGeneral { return lhs.project.isGeneral }
-            return (lhs.topics.first.map(Self.recency) ?? .distantPast) > (rhs.topics.first.map(Self.recency) ?? .distantPast)
+        projects = order.compactMap { sections[$0] }.sorted(by: Self.byUrgencyAndRecency)
+    }
+
+    /// The WebUI's project order (`session-intelligence.ts`): urgent projects first, then explicit
+    /// projects ahead of the general one, then latest activity, then name.
+    static func byUrgencyAndRecency(_ lhs: Section, _ rhs: Section) -> Bool {
+        func urgency(_ section: Section) -> Int {
+            section.topics.reduce(0) { $0 + ($1.attention == .recovery ? 100 : $1.attention == .running ? 10 : 0) }
         }
+        func latest(_ section: Section) -> Date { section.topics.map(recency).max() ?? .distantPast }
+        if urgency(lhs) != urgency(rhs) { return urgency(lhs) > urgency(rhs) }
+        if lhs.project.isGeneral != rhs.project.isGeneral { return rhs.project.isGeneral }
+        if latest(lhs) != latest(rhs) { return latest(lhs) > latest(rhs) }
+        return lhs.project.name.localizedStandardCompare(rhs.project.name) == .orderedAscending
     }
 
     /// Running and waiting topics, shown above the projects when the scope is every project.
@@ -181,7 +190,8 @@ public struct TopicCatalog: Sendable, Equatable {
         open.first { $0.id == chatId } ?? archived.first { $0.id == chatId }
     }
 
-    static func title(of session: SessionSummary, override: String?) -> String {
+    /// The WebUI's title: a shared rename, else the gateway's title, else a one-line preview.
+    public static func title(of session: SessionSummary, override: String?) -> String {
         if let override = override?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty { return override }
         let title = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !title.isEmpty { return title }

@@ -34,6 +34,15 @@ public final class ChatStore {
     /// Bumped by every load; only the newest may install its page.
     @ObservationIgnored private var loads = 0
     @ObservationIgnored private var hasOpened = false
+    /// Prompts sent from here that no page has shown yet, oldest first. The gateway echoes a prompt
+    /// to other devices only, so a page read before it saved one would otherwise lose it here.
+    @ObservationIgnored private var unconfirmed: [(turnId: String, text: String)] = []
+    /// Turns the gateway acknowledged with `message_accepted`, which it sends only after saving the prompt.
+    @ObservationIgnored private var accepted: Set<String> = []
+    /// The socket dropped since the last page: open streams lost chunks, and prompts may not have arrived.
+    @ObservationIgnored private var missedLive = false
+    /// Not subscribed on the current socket: the next `open()` reloads.
+    @ObservationIgnored private var isStale = false
 
     init(
         chatId: String, gateway: any GatewayService, commands: [SlashCommand],
@@ -52,8 +61,9 @@ public final class ChatStore {
 
     /// Opening twice is harmless: views call this from `.task`.
     public func open() async {
-        guard !hasOpened else { return }
+        guard !hasOpened || isStale else { return }
         hasOpened = true
+        isStale = false
         await load()
     }
 
@@ -68,19 +78,22 @@ public final class ChatStore {
     public func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        let turnId = UUID().uuidString.lowercased()
-        // Commands answer as the gateway; only prompts appear as the user's bubble.
-        let isCommand = text.hasPrefix("/")
-        if !isCommand { change { $0.appendLocalUser(text, turnId: turnId) } }
         draft = ""
+        // As in the WebUI, a stop is the Stop button, not a message; everything else shows as sent.
+        if SlashCommand.lifecycle(of: text, in: commands) == "stop_active_turn" {
+            stop()
+            return
+        }
+        let turnId = UUID().uuidString.lowercased()
+        change { $0.appendLocalUser(text, turnId: turnId) }
+        unconfirmed.append((turnId, text))
         sentCount += 1
         onSend(text)
         Task {
             do {
                 try await gateway.send(text, chatId: chatId, turnId: turnId)
             } catch {
-                if !isCommand { change { $0.discardLocalUser(turnId: turnId) } }
-                if draft.isEmpty { draft = text }
+                withdraw(turnId, text)
                 report(ToastMessage("Not sent. \(error.localizedDescription)"))
             }
         }
@@ -103,6 +116,10 @@ public final class ChatStore {
         case .historyInvalidated:
             reloadSoon()
             return
+        case .messageAccepted(let message) where unconfirmed.contains(where: { $0.turnId == message.turnId }):
+            accepted.insert(message.turnId)
+        case .error(_, _, let turnId?, _):
+            forget { $0.turnId == turnId }
         default:
             break
         }
@@ -114,18 +131,32 @@ public final class ChatStore {
         guard !transcript.represents(event) else { return }
         let missedBefore = transcript.missedText
         change { $0.apply(event) }
-        if case .turnEnd = event { finishedCount += 1 }
+        if case .turnEnd(let end) = event {
+            // Saved before its turn ended, so every later page shows it.
+            forget { $0.turnId == end.turnId }
+            if end.outcome == "completed" { finishedCount += 1 }
+        }
         if transcript.missedText, !missedBefore { reloadSoon() }
     }
 
+    /// A new socket: catch up on what the old one missed.
     func reconnected() {
         guard hasOpened else { return }
+        missedLive = true
         reloadSoon()
+    }
+
+    /// A new socket this chat is not shown on: skip the reload until it opens again.
+    func markStale() {
+        guard hasOpened else { return }
+        missedLive = true
+        isStale = true
     }
 
     private func load() async {
         loads += 1
         let load = loads
+        let acceptedBefore = accepted
         // An unfinished earlier load's buffer carries on: this page is newer, and repeats are skipped.
         if pending == nil { pending = [] }
         if gateway.status == .connected {
@@ -138,8 +169,19 @@ public final class ChatStore {
             guard load == loads else { return }
             var loaded = Transcript(history: page.events, activeTurnId: page.activeTurnId)
             // Chunks already shown are older than anything buffered, and no page holds them.
-            for event in transcript.openChunks + (pending ?? []) where !loaded.represents(event) { loaded.apply(event) }
+            for event in transcript.openChunks where !loaded.represents(event) { loaded.apply(event) }
+            if missedLive { loaded.markGap() }
+            // Acknowledged before this page was asked for, so it shows them unless the gateway keeps
+            // none of it, as for `/model`. The rest may be newer than the page and stay shown.
+            forget { loaded.containsUser(turnId: $0.turnId) || acceptedBefore.contains($0.turnId) }
+            if missedLive {
+                // Neither acknowledged nor saved: the frame went down with the old socket.
+                for prompt in unconfirmed where !accepted.contains(prompt.turnId) { withdraw(prompt.turnId, prompt.text) }
+            }
+            for prompt in unconfirmed { loaded.appendLocalUser(prompt.text, turnId: prompt.turnId) }
+            for event in pending ?? [] where !loaded.represents(event) { loaded.apply(event) }
             pending = nil
+            missedLive = false
             change { $0 = loaded }
             phase = .ready
             // A stream that ended while this page loaded can still lack its start; the next page has it.
@@ -154,9 +196,23 @@ public final class ChatStore {
             if transcript.rows.isEmpty {
                 phase = .failed(error.localizedDescription)
             } else {
-                report(ToastMessage("Couldn't refresh this chat. \(error.localizedDescription)"))
+                report(ToastMessage("Couldn't refresh this topic. \(error.localizedDescription)"))
             }
         }
+    }
+
+    /// Stops tracking prompts the gateway has settled: saved, refused, or never kept.
+    private func forget(where isSettled: ((turnId: String, text: String)) -> Bool) {
+        for prompt in unconfirmed where isSettled(prompt) { accepted.remove(prompt.turnId) }
+        unconfirmed.removeAll(where: isSettled)
+    }
+
+    /// Takes back a prompt the gateway never got and returns it to the composer.
+    private func withdraw(_ turnId: String, _ text: String) {
+        unconfirmed.removeAll { $0.turnId == turnId }
+        change { $0.discardLocalUser(turnId: turnId) }
+        if draft.isEmpty { draft = text }
+        if missedLive { report(ToastMessage("Your last message didn't reach the gateway, so it's back in the composer.")) }
     }
 
     private func change(_ update: (inout Transcript) -> Void) {

@@ -7,10 +7,19 @@ import SwiftUI
 @main
 struct NanobotApp: App {
     @State private var app = makeAppStore()
+    /// The app's phase, not one window's: the socket is the app's.
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: app.workspace?.resume()
+            case .background: app.workspace?.suspend()
+            default: break
+            }
         }
     }
 }

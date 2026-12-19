@@ -33,7 +33,7 @@ import Testing
             """.utf8)
         let sessions = try GatewayAPI.sessions(from: data)
         #expect(sessions.map(\.chatId) == ["a", "b", "c"])
-        #expect(sessions[0].displayTitle == "hello")
+        #expect(sessions[0].preview == "hello")
         #expect(sessions[0].needsAttention)
         #expect(sessions[0].projectPath == "/code/app")
         #expect(sessions[0].handle == "peti")
@@ -65,10 +65,12 @@ import Testing
         let data = Data("""
             {"commands":[{"command":"/stop","title":"Stop task","description":"Stop the active task in this chat.",
               "icon":"square","arg_hint":"","lifecycle":"stop_active_turn","accepts_args":false},
-             {"command":"/goal","title":"Goal","description":"Work toward a goal.","arg_hint":"<task>","accepts_args":true}]}
+             {"command":"/goal","title":"Goal","description":"Work toward a goal.","arg_hint":"<task>","accepts_args":true,
+              "lifecycle":"agent_turn_with_args"}]}
             """.utf8)
         let commands = try GatewayAPI.commands(from: data)
         #expect(commands.map(\.command) == ["/stop", "/goal"])
+        #expect(commands[0].lifecycle == "stop_active_turn")
         #expect(commands[1].argumentHint == "<task>")
         #expect(commands[1].acceptsArguments)
     }

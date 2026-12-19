@@ -78,6 +78,8 @@ public struct Transcript: Sendable, Equatable {
         var streamId: String?
         /// `turn_seq` of the first chunk this transcript saw, to compare with `text_from_seq`.
         var startSeq: Int?
+        /// The socket dropped while this stream was open, so chunks sent meanwhile are lost.
+        var hasGap = false
     }
 
     private enum Phase: Sendable { case answer, reasoning }
@@ -162,21 +164,24 @@ public struct Transcript: Sendable, Equatable {
         }
     }
 
-    /// The most recent running tool call, for a compact "what is it doing" status.
-    public var liveToolCall: ToolCall? {
-        guard isWorking else { return nil }
-        for row in rows.reversed() {
-            if case .activity(let calls, _) = row.content { return calls.last { $0.state == .running } }
-        }
-        return nil
-    }
-
     /// Whether the newest output is a live stream, so a separate working indicator would repeat it.
     public var isStreamingAnswer: Bool { isWorking && stream != nil }
 
     /// Whether the history page this transcript was built from already holds `event`.
     public func represents(_ event: InboundEvent) -> Bool {
         saved.covers(event)
+    }
+
+    /// Whether a prompt with this turn is shown, saved or still local.
+    public func containsUser(turnId: String) -> Bool {
+        rows.contains { $0.turnId == turnId && $0.isUser }
+    }
+
+    /// The socket dropped while streams were open: no page holds their chunks and the ones sent
+    /// meanwhile are gone, so each open stream's end must bring the saved text instead.
+    public mutating func markGap() {
+        stream?.hasGap = true
+        reasoning?.hasGap = true
     }
 
     /// Show a sent prompt immediately; the gateway confirms it with `message_accepted`.
@@ -303,6 +308,7 @@ public struct Transcript: Sendable, Equatable {
     }
 
     private static func missedStart(of segment: Segment, before end: StreamEnd) -> Bool {
+        if segment.hasGap { return true }
         guard let from = end.textFromSeq, let start = segment.startSeq else { return false }
         return start > from
     }
