@@ -6,7 +6,7 @@ import XCTest
 ///     TEST_RUNNER_NANOBOT_GATEWAY_PASSWORD=<tokenIssueSecret> \
 ///     xcodebuild test -project Nanobot.xcodeproj -scheme Nanobot -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
 ///
-/// Each run starts one chat on that gateway and sends one short prompt to its configured model.
+/// Each run starts one topic on that gateway and sends one short prompt to its configured model.
 final class GatewaySmokeTests: XCTestCase {
     @MainActor
     func testNewChatRoundTrip() throws {
@@ -21,7 +21,12 @@ final class GatewaySmokeTests: XCTestCase {
         let newChat = app.buttons["New topic"]
         XCTAssertTrue(newChat.waitForExistence(timeout: 15))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: newChat)], timeout: 15)
-        attach(app, "chats")
+        // Every listed topic has one actions menu. Count them once the list has loaded.
+        let topics = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Topic actions for'"))
+        let loaded = NSPredicate { _, _ in topics.count > 0 || app.staticTexts["No active sessions"].exists }
+        wait(for: [expectation(for: loaded, evaluatedWith: nil)], timeout: 15)
+        let before = topics.count
+        attach(app, "topics")
         newChat.tap()
 
         let composer = app.descendants(matching: .any)["composer"]
@@ -41,9 +46,9 @@ final class GatewaySmokeTests: XCTestCase {
         attach(app, "chat")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        // The gateway titles the topic from the prompt; the list shows that title.
-        let listed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'smoke test'")).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: 15), "new topic is listed")
+        // The gateway's model titles the topic, in any language, so look for one more topic, not a title.
+        let listed = NSPredicate { _, _ in topics.count == before + 1 }
+        wait(for: [expectation(for: listed, evaluatedWith: nil)], timeout: 15)
     }
 
     @MainActor
