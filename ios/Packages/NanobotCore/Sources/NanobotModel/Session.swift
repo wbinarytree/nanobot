@@ -40,10 +40,6 @@ public struct SessionSummary: Sendable, Equatable, Identifiable, Hashable {
     }
 
     public var id: String { chatId }
-    public var displayTitle: String {
-        let text = title.isEmpty ? preview : title
-        return text.isEmpty ? "New topic" : text
-    }
 }
 
 public struct HistoryPage: Sendable, Equatable {
@@ -66,16 +62,36 @@ public struct SlashCommand: Sendable, Equatable, Identifiable, Hashable {
     public var description: String
     public var argumentHint: String
     public var acceptsArguments: Bool
+    /// How the gateway runs it: `side_channel`, `agent_turn`, `agent_turn_with_args`,
+    /// `finalize_active_turn` or `stop_active_turn`.
+    public var lifecycle: String
 
-    public init(command: String, title: String, description: String, argumentHint: String = "", acceptsArguments: Bool = false) {
+    public init(
+        command: String, title: String, description: String, argumentHint: String = "", acceptsArguments: Bool = false,
+        lifecycle: String = "side_channel"
+    ) {
         self.command = command
         self.title = title
         self.description = description
         self.argumentHint = argumentHint
         self.acceptsArguments = acceptsArguments
+        self.lifecycle = lifecycle
     }
 
     public var id: String { command }
+
+    /// The lifecycle the gateway will give `text`, resolved as the WebUI does
+    /// (`webui/src/lib/slash-command.ts`): nil for ordinary text, paths and unknown names included.
+    public static func lifecycle(of text: String, in commands: [SlashCommand]) -> String? {
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard let head = parts.first else { return nil }
+        let name = head.replacing(/@[A-Za-z0-9_]+$/, with: "").lowercased()
+        let hasArguments = parts.count > 1
+        guard let command = commands.first(where: { $0.command == name }),
+              !hasArguments || command.acceptsArguments else { return nil }
+        if command.lifecycle == "agent_turn_with_args" { return hasArguments ? "agent_turn" : "side_channel" }
+        return command.lifecycle
+    }
 
     /// Commands matching a draft that is still only `/prefix`.
     public static func suggestions(for draft: String, in commands: [SlashCommand]) -> [SlashCommand] {

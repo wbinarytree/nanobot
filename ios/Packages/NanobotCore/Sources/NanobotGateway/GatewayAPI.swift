@@ -14,6 +14,8 @@ public actor GatewayAPI {
     public let endpoint: GatewayEndpoint
     private let session: URLSession
     private var apiToken: String?
+    /// The bootstrap in flight: callers that need a token meanwhile wait for it instead of starting their own.
+    private var bootstrapping: Task<GatewayCredentials, any Error>?
 
     public init(endpoint: GatewayEndpoint, session: URLSession = .shared) {
         self.endpoint = endpoint
@@ -21,9 +23,13 @@ public actor GatewayAPI {
     }
 
     public func bootstrap() async throws -> GatewayCredentials {
+        if let bootstrapping { return try await bootstrapping.value }
         var request = URLRequest(url: url("/webui/bootstrap"), timeoutInterval: 15)
         request.setValue(endpoint.secret, forHTTPHeaderField: "X-Nanobot-Auth")
-        let credentials = try Self.credentials(from: await load(request), clientId: endpoint.clientId)
+        let task = Task { try Self.credentials(from: await load(request), clientId: endpoint.clientId) }
+        bootstrapping = task
+        defer { bootstrapping = nil }
+        let credentials = try await task.value
         apiToken = credentials.apiToken
         return credentials
     }
@@ -197,13 +203,14 @@ extension GatewayAPI {
                 var description: String?
                 var argHint: String?
                 var acceptsArgs: Bool?
+                var lifecycle: String
             }
             var commands: [Command]
         }
         return try Wire.decoder.decode(Payload.self, from: data).commands.map {
             SlashCommand(
                 command: $0.command, title: $0.title ?? $0.command, description: $0.description ?? "",
-                argumentHint: $0.argHint ?? "", acceptsArguments: $0.acceptsArgs == true)
+                argumentHint: $0.argHint ?? "", acceptsArguments: $0.acceptsArgs == true, lifecycle: $0.lifecycle)
         }
     }
 }

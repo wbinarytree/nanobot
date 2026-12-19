@@ -4,7 +4,6 @@ import SwiftUI
 
 public struct RootView: View {
     private let app: AppStore
-    @Environment(\.scenePhase) private var scenePhase
 
     public init(app: AppStore) {
         self.app = app
@@ -24,13 +23,6 @@ public struct RootView: View {
         .animation(.smooth(duration: 0.35), value: app.workspace == nil)
         // The WebUI's accent is its ink (`--primary`); orange stays for the cat and live marks.
         .tint(Palette.ink)
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active: app.workspace?.resume()
-            case .background: app.workspace?.suspend()
-            default: break
-            }
-        }
     }
 }
 
@@ -60,11 +52,11 @@ struct NoChatSelected: View {
     var body: some View {
         ContentUnavailableView {
             BrandMark().frame(width: 72, height: 72)
-            Text("Pick up a chat, or start one")
+            Text("Pick up a topic, or start one")
         } description: {
-            Text("Chats live on your gateway, so they continue wherever you left them.")
+            Text("Topics live on your gateway, so they continue wherever you left them.")
         } actions: {
-            Button("Start a chat", systemImage: "square.and.pencil") {
+            Button("New topic", systemImage: "square.and.pencil") {
                 Task { await workspace.newChat() }
             }
             .buttonStyle(.glassProminent)

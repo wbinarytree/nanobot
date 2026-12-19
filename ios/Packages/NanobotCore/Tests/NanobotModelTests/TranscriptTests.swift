@@ -63,14 +63,13 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
         transcript.apply(.message(AgentMessage(
             chatId: "c", text: "", kind: "tool_hint",
             toolEvents: [ToolEvent(phase: "start", callId: "1", name: "exec")], turnId: "t")))
-        #expect(transcript.liveToolCall?.id == "1")
         transcript.apply(.turnEnd(TurnEnd(chatId: "c", turnId: "t", outcome: "cancelled")))
         guard case .activity(let calls, _) = transcript.rows[0].content else {
             Issue.record("expected activity")
             return
         }
         #expect(calls.map(\.state) == [.failed])
-        #expect(transcript.liveToolCall == nil)
+        #expect(!transcript.isWorking)
     }
 
     @Test func showsModelFailureAsNotice() throws {
@@ -279,7 +278,8 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
         #expect(catalog.live.map(\.id) == ["stuck", "busy"])
         #expect(catalog.topic(for: "new")?.title == "Renamed")
         #expect(catalog.topic(for: "old")?.automationCount == 2)
-        // Every project: live topics show only above the projects, and the general project leads.
+        // Every project: live topics show only above the projects. The general project's running and
+        // waiting topics put it first.
         let all = catalog.sections(in: .all)
         #expect(all.map(\.project.name) == ["Topics", "App"])
         #expect(all.map { $0.topics.map(\.id) } == [["old", "new"], ["app"]])
@@ -290,6 +290,25 @@ private func contents(_ transcript: Transcript) -> [TranscriptRow.Content] {
         #expect(catalog.tabs(archived: true).map(\.name) == ["Topics"])
         #expect(catalog.archived(in: .all).map(\.id) == ["done"])
         #expect(catalog.sections(in: .all, matching: "Renamed").flatMap(\.topics).map(\.id) == ["new"])
+    }
+
+    @Test func ordersProjectsLikeTheWebUI() {
+        let catalog = TopicCatalog(
+            sessions: [
+                // A pinned old topic sorts first in its project but does not make the project look old.
+                Self.topic("pinned", minutesAgo: 900, project: "/code/api"),
+                Self.topic("fresh", minutesAgo: 3, project: "/code/api"),
+                Self.topic("app", minutesAgo: 5, project: "/code/app"),
+                Self.topic("general", minutesAgo: 1),
+            ],
+            sidebar: SidebarState(document: .object(["pinned_keys": .array([.string("websocket:pinned")])])),
+            automationCounts: [:], defaultProjectPath: "/home/workspace")
+        // Without urgent topics, explicit projects come before the general one, newest first.
+        #expect(catalog.sections(in: .all).map(\.project.name) == ["api", "app", "Topics"])
+        let urgent = TopicCatalog(
+            sessions: [Self.topic("app", minutesAgo: 5, project: "/code/app"), Self.topic("busy", minutesAgo: 60, running: true)],
+            sidebar: SidebarState(), automationCounts: [:], defaultProjectPath: "/home/workspace")
+        #expect(urgent.projects.map(\.project.name) == ["Topics", "app"])
     }
 
     @Test func pinsAndRenamesKeepTheRestOfTheSharedDocument() {

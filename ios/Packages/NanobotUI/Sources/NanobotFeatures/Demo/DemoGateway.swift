@@ -99,7 +99,8 @@ public final class DemoGateway: GatewayService {
     public func commands() async throws -> [SlashCommand] {
         [
             SlashCommand(command: "/new", title: "New chat", description: "Start a new conversation."),
-            SlashCommand(command: "/stop", title: "Stop task", description: "Stop the active task in this chat."),
+            SlashCommand(command: "/stop", title: "Stop task", description: "Stop the active task in this chat.",
+                         lifecycle: "stop_active_turn"),
             SlashCommand(command: "/status", title: "Status", description: "Show model, context, and running tasks."),
             SlashCommand(command: "/goal", title: "Goal", description: "Work toward a goal until it is done.",
                          argumentHint: "<task>", acceptsArguments: true),
@@ -163,8 +164,8 @@ extension DemoGateway {
 
     static let testsHistory: [InboundEvent] = [
         .userMessage(UserMessage(chatId: "tests", text: "The WebUI tests take four minutes locally. Find what's slow and fix the worst offender.", turnId: "t1")),
-        .reasoningDelta(TextChunk(chatId: "tests", text: "Profile first, so the fix targets the real bottleneck. Bun can report per-file timings; then I'll read the slowest files side by side and look for real timers or repeated renders.", turnId: "t1")),
-        .reasoningEnd(StreamEnd(chatId: "tests", turnId: "t1")),
+        // Pages hold a stream's saved end, never its chunks.
+        .reasoningEnd(StreamEnd(chatId: "tests", text: "Profile first, so the fix targets the real bottleneck. Bun can report per-file timings; then I'll read the slowest files side by side and look for real timers or repeated renders.", turnId: "t1")),
         call("tests", "c1", "exec", ["command": "bun test --reporter=junit --reporter-outfile=/tmp/webui.xml"],
              result: ["output": "412 pass\n0 fail\nRan 412 tests across 58 files. [243.18s]"]),
         call("tests", "c2", "read_file", ["path": "webui/src/tests/thread-view.test.tsx"], batch: "i2:b0"),

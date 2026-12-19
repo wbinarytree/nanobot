@@ -4,12 +4,13 @@
 Xcode installs only on a phone that shares this Mac's network or cable. This
 script works wherever the phone reaches the Mac over Tailscale: it builds a
 development-signed app, serves an install page at
-https://<this-mac>.<tailnet>.ts.net:8443/ for as long as it runs, and stops
-once the phone has downloaded the app. Open the printed link in Safari
+https://<this-mac>.<tailnet>.ts.net:8443/ (or --port) for as long as it runs,
+and stops once the phone has downloaded the app. It refuses a port that
+`tailscale serve` already uses. Open the printed link in Safari
 on the phone and tap Install.
 
 The phone must be in your team's development profile, as for any Xcode
-install, and have Developer Mode on. Needs Xcode and the Tailscale CLI.
+install, and have Developer Mode on. Needs Xcode, XcodeGen and the Tailscale CLI.
 
     python3 ios/scripts/tailnet_install.py            # build, then serve
     python3 ios/scripts/tailnet_install.py --no-build # serve the last build
@@ -36,7 +37,7 @@ IOS = Path(__file__).resolve().parent.parent
 BUILD = IOS / "build"
 ARCHIVE = BUILD / "Nanobot.xcarchive"
 SERVED = BUILD / "tailnet-install"
-PORT = 8443  # 443 stays with the gateway
+DEFAULT_PORT = 8443  # 443 stays with the gateway
 GRACE = 120  # seconds to keep serving after the last download
 IPA = "Nanobot.ipa"
 TYPES = {"index.html": "text/html; charset=utf-8", "manifest.plist": "text/xml", IPA: "application/octet-stream"}
@@ -52,10 +53,18 @@ def tailnet_host() -> str:
     return json.loads(status.stdout)["Self"]["DNSName"].rstrip(".")
 
 
+def port_in_use(port: int) -> bool:
+    status = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, check=True, text=True)
+    config = json.loads(status.stdout or "{}")
+    configs = [config, *config.get("Foreground", {}).values()]
+    return any(str(port) in (each.get("TCP") or {}) for each in configs)
+
+
 def build() -> None:
+    if not shutil.which("xcodegen"):
+        sys.exit("XcodeGen generates the Xcode project: brew install xcodegen")
     shutil.rmtree(SERVED, ignore_errors=True)
-    if shutil.which("xcodegen"):
-        run("xcodegen", "generate", "--quiet")
+    run("xcodegen", "generate", "--quiet")
     # A fresh build number lets the phone replace the app it already has.
     number = datetime.now().strftime("%Y%m%d%H%M")
     run("xcodebuild", "archive", "-project", "Nanobot.xcodeproj", "-scheme", "Nanobot",
@@ -144,9 +153,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--no-build", action="store_true", help="serve the last build again")
     parser.add_argument("--minutes", type=float, default=30, help="stop serving after this long (default 30)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"tailnet HTTPS port (default {DEFAULT_PORT})")
     args = parser.parse_args()
 
-    base = f"https://{tailnet_host()}:{PORT}"
+    if port_in_use(args.port):
+        sys.exit(f"`tailscale serve` already uses port {args.port}; pick another with --port.")
+    base = f"https://{tailnet_host()}:{args.port}"
     if not args.no_build:
         build()
     if not (SERVED / IPA).exists():
@@ -158,7 +170,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # A background listener, removed below: a stopped foreground `tailscale serve`
     # can leave its listener behind in tailscaled, where nothing removes it.
-    run("tailscale", "serve", "--bg", "--yes", f"--https={PORT}", f"http://127.0.0.1:{server.server_address[1]}")
+    run("tailscale", "serve", "--bg", "--yes", f"--https={args.port}", f"http://127.0.0.1:{server.server_address[1]}")
     try:
         wait_until_reachable(f"{base}/")
         print(f"\nBuild {number}: open {base}/ in Safari on the phone and tap Install.\n", flush=True)
@@ -173,7 +185,7 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        subprocess.run(["tailscale", "serve", f"--https={PORT}", "off"], check=False)
+        subprocess.run(["tailscale", "serve", f"--https={args.port}", "off"], check=False)
         server.shutdown()
     return 0
 

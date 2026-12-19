@@ -14,6 +14,8 @@ public final class Workspace {
     public let sessions: SessionsStore
     public private(set) var status: ConnectionStatus
     public private(set) var commands: [SlashCommand] = []
+    /// The gateway's default model, kept current when the WebUI switches it.
+    public private(set) var defaultModelName: String?
     public private(set) var isCreatingChat = false
     public var selection: String?
     public var toast: ToastMessage?
@@ -25,6 +27,7 @@ public final class Workspace {
         self.gateway = gateway
         sessions = SessionsStore(gateway: gateway)
         status = gateway.status
+        defaultModelName = gateway.defaultModelName
         let statuses = gateway.statusUpdates()
         let events = gateway.events()
         tasks = [
@@ -44,7 +47,7 @@ public final class Workspace {
 
     /// The model new turns will use: the chat's last turn, else the gateway default.
     public func modelName(for chatId: String?) -> String? {
-        chatId.flatMap { chats[$0]?.modelName } ?? gateway.defaultModelName
+        chatId.flatMap { chats[$0]?.modelName } ?? defaultModelName
     }
 
     public func chat(for chatId: String) -> ChatStore {
@@ -116,10 +119,9 @@ public final class Workspace {
         gateway.suspend()
     }
 
-    /// Back in the foreground: reconnect if needed and catch up on what changed meanwhile.
+    /// Back in the foreground: reconnect if needed; the new socket's `ready` catches up.
     public func resume() {
         gateway.resume()
-        Task { await sessions.load() }
     }
 
     func close() {
@@ -129,11 +131,20 @@ public final class Workspace {
     }
 
     private func route(_ event: InboundEvent) {
-        if case .ready = event {
-            // A new socket: reattach open chats and refill anything missed while away.
-            for chat in chats.values { chat.reconnected() }
+        switch event {
+        case .ready:
+            // A new socket: reattach the topic on screen and refill what it missed. The others
+            // reload when they open again, rather than all at once on every return to the app.
+            defaultModelName = gateway.defaultModelName
+            for (chatId, chat) in chats {
+                if chatId == selection { chat.reconnected() } else { chat.markStale() }
+            }
             Task { await sessions.load() }
             if commands.isEmpty { Task { await loadCommands() } }
+        case .runtimeModelUpdated(let modelName):
+            defaultModelName = modelName
+        default:
+            break
         }
         sessions.handle(event)
         if let chatId = event.chatId { chats[chatId]?.handle(event) }
