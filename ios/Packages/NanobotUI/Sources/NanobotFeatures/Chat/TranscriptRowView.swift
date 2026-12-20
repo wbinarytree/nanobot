@@ -82,11 +82,14 @@ struct ReasoningView: View {
     let text: String
     let isStreaming: Bool
     @State private var isOpen = false
+    @Environment(\.disclose) private var disclose
+    /// Five lines of the thought's text.
+    @ScaledMetric(relativeTo: .footnote) private var streamingHeight: CGFloat = 86
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy) { isOpen.toggle() }
+                disclose { isOpen.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "brain")
@@ -101,18 +104,51 @@ struct ReasoningView: View {
             .buttonStyle(.plain)
             .disabled(isStreaming)
             if isOpen || isStreaming {
-                Text(isStreaming ? String(text.suffix(400)) : text)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(2)
-                    .lineLimit(isStreaming ? 5 : nil)
-                    .padding(.leading, 12)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(Palette.indigo.opacity(0.35)).frame(width: 2)
+                Group {
+                    if isStreaming {
+                        // The newest lines as they arrive, the older ones fading out above.
+                        Text(Self.tail(of: text))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxHeight: streamingHeight, alignment: .bottom)
+                            .clipped()
+                            .mask {
+                                GeometryReader { proxy in
+                                    let overflows = proxy.size.height >= streamingHeight - 1
+                                    LinearGradient(
+                                        stops: [.init(color: .clear, location: 0), .init(color: .black, location: overflows ? 0.25 : 0)],
+                                        startPoint: .top, endPoint: .bottom
+                                    )
+                                }
+                            }
+                    } else {
+                        Text(text)
                     }
-                    .transition(.opacity)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Palette.indigo.opacity(0.35)).frame(width: 2)
+                }
+                .padding(.top, 8)
+                .transition(.reveal)
             }
         }
+        // Thinking ends by folding the row, as the reader's own tap does.
+        .animation(.snappy, value: isStreaming)
+    }
+
+    /// The end of a streaming thought, cut where a paragraph or else a word begins. The cut moves
+    /// on only every `step` characters, so the lines on screen keep their breaks as text arrives.
+    static func tail(of text: String, step: Int = 1_000) -> Substring {
+        let steps = (text.count - step) / step
+        guard steps > 0 else { return text[...] }
+        let mark = text.index(text.startIndex, offsetBy: steps * step)
+        let ahead = text[mark...].prefix(step / 2)
+        if let newline = ahead.firstIndex(of: "\n") { return text[text.index(after: newline)...] }
+        if let space = ahead.firstIndex(where: \.isWhitespace) { return text[text.index(after: space)...] }
+        return text[mark...]
     }
 }
 

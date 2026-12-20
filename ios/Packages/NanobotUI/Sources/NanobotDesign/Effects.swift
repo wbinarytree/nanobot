@@ -18,6 +18,43 @@ extension View {
     }
 }
 
+extension AnyTransition {
+    /// A disclosure's: the view opens down from its top edge, so whatever sits below moves with
+    /// that edge. A fade alone shows the whole view at once, over its neighbours as they move.
+    public static var reveal: AnyTransition {
+        .modifier(active: Reveal(progress: 0), identity: Reveal(progress: 1)).combined(with: .opacity)
+    }
+}
+
+private struct Reveal: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        RevealLayout(progress: progress) { content }.clipped()
+    }
+}
+
+/// Lays its view out at full size from the top, and takes up only part of its height.
+private struct RevealLayout: Layout {
+    var progress: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let size = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: size.height * progress)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
 struct Shimmer: ViewModifier {
     var active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
