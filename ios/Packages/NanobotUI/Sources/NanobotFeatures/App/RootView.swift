@@ -4,6 +4,7 @@ import SwiftUI
 
 public struct RootView: View {
     private let app: AppStore
+    @AppStorage(ThemeStyle.storageKey) private var themeStyle: ThemeStyle = .default
 
     public init(app: AppStore) {
         self.app = app
@@ -23,6 +24,7 @@ public struct RootView: View {
         .animation(.smooth(duration: 0.35), value: app.workspace == nil)
         // The WebUI's accent is its ink (`--primary`); orange stays for the cat and live marks.
         .tint(Palette.ink)
+        .environment(\.themeStyle, themeStyle)
     }
 }
 
@@ -62,6 +64,6 @@ struct NoChatSelected: View {
             .buttonStyle(.glassProminent)
             .disabled(!workspace.isConnected)
         }
-        .background(Palette.canvas)
+        .themedBackground(.hero)
     }
 }

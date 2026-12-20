@@ -29,6 +29,12 @@ targets:
       - path: Nanobot
         excludes:
           - Info.plist
+      # The WebUI's theme artwork, bundled from its source so both clients paint from the same files.
+      - path: ../webui/src/assets
+        buildPhase: resources
+        includes:
+          - "paper-*.webp"
+          - "sunset-*.webp"
     dependencies:
       - package: NanobotUI
         product: NanobotFeatures

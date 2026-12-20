@@ -7,6 +7,7 @@ struct Composer: View {
     @Bindable var store: ChatStore
     let isConnected: Bool
     @FocusState private var focused: Bool
+    @Environment(\.themeStyle) private var style
 
     private var showsStop: Bool { store.transcript.isWorking && !store.hasDraft }
 
@@ -39,7 +40,7 @@ struct Composer: View {
                 .accessibilityLabel(showsStop ? "Stop" : "Send")
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(.circle)
-                .tint(showsStop ? Color.primary : Palette.brand)
+                .tint(showsStop ? Color.primary : Palette.accent(style))
                 .disabled(!isConnected || (!showsStop && !store.hasDraft))
                 // As tall as one line of the field, so it centres there and stays at the bottom as text grows.
                 .frame(width: 44, height: 44)
