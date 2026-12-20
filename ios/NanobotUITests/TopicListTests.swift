@@ -86,6 +86,45 @@ final class TopicListTests: XCTestCase {
     }
 
     @MainActor
+    func testChosenStylePaintsTheAppAndStaysAfterRelaunch() {
+        for style in ["Paper", "Sunset"] {
+            choose(style)
+            attach("\(style) topics")
+            app.staticTexts["Speed up the WebUI test suite"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["composer"].waitForExistence(timeout: 5))
+            attach("\(style) topic")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(app.buttons["Topic actions for Morning briefing"].waitForExistence(timeout: 3))
+        }
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["Topic actions for Morning briefing"].waitForExistence(timeout: 10))
+        openSettings()
+        XCTAssertTrue(app.buttons["Sunset"].isSelected, "the style is kept on the device")
+        // The other tests expect the default style.
+        app.buttons["Default"].tap()
+        XCTAssertTrue(app.buttons["Default"].isSelected)
+    }
+
+    @MainActor
+    private func choose(_ style: String) {
+        openSettings()
+        app.buttons[style].tap()
+        XCTAssertTrue(app.buttons[style].isSelected, "\(style) is chosen")
+        attach("\(style) settings")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["Default"].waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    private func openSettings() {
+        app.buttons["More"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Default"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
     private func attach(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

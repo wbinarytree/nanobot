@@ -6,6 +6,7 @@ import SwiftUI
 struct TopicSectionHeader<Actions: View>: View {
     let title: String
     @ViewBuilder let actions: () -> Actions
+    @Environment(\.themeStyle) private var style
 
     init(title: String, @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }) {
         self.title = title
@@ -30,11 +31,34 @@ struct TopicSectionHeader<Actions: View>: View {
             .frame(height: 30)
             Rectangle().fill(Palette.hairline.opacity(0.6)).frame(height: 0.5)
         }
-        .padding(.top, 14)
+        .padding(.top, style.isPainted ? 6 : 14)
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
         .listRowInsets(EdgeInsets())
-        .background(Palette.canvas)
+        .background(style.isPainted ? Color.clear : Palette.canvas)
+    }
+}
+
+/// A list of topics under its header. Over a style's scene the header moves into the frosted card,
+/// where it stays legible, as the WebUI's overview keeps its headers inside the panel.
+struct TopicSection<Header: View, Rows: View>: View {
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let rows: () -> Rows
+    @Environment(\.themeStyle) private var style
+
+    var body: some View {
+        if style.isPainted {
+            Section {
+                header().listRowBackground(SurfaceBackground())
+                rows()
+            }
+        } else {
+            Section {
+                rows()
+            } header: {
+                header()
+            }
+        }
     }
 }
 

@@ -27,7 +27,7 @@ Each layer is a module, and dependencies only point down the list:
 | Module | Package | Owns |
 | --- | --- | --- |
 | `NanobotFeatures` | `Packages/NanobotUI` | Screens and their `@Observable` stores: sign-in, topic list, chat, settings. Talks to a gateway only through the `GatewayService` port, and reads its events as `NanobotProtocol` decodes them. |
-| `NanobotDesign` | `Packages/NanobotUI` | Palette, brand mark, Markdown, code blocks, the graph rail, toasts. Knows nothing about nanobot. |
+| `NanobotDesign` | `Packages/NanobotUI` | Palette, brand mark, Markdown, code blocks, the graph rail, toasts, and the WebUI's Paper and Sunset scenes. Knows nothing about nanobot. |
 | `NanobotGateway` | `Packages/NanobotCore` | Adapters: `GatewayAPI` (bootstrap, REST), `GatewaySocket` (reconnection), `LiveGateway` (the port, correlating `attached` and `webui_response` replies), `KeychainCredentialStore`. |
 | `NanobotModel` | `Packages/NanobotCore` | The `GatewayService` and `CredentialStore` ports, sessions, and `Transcript`, which groups events into rows for history and live updates alike. `ActivityGraph` lays out tool calls the gateway ran in one batch (`batch_id`) as parallel lanes. |
 | `NanobotProtocol` | `Packages/NanobotCore` | The wire frames: `InboundEvent`, `OutboundEnvelope`, `JSONValue`. |
@@ -45,6 +45,10 @@ Every connection bootstraps fresh credentials from `/webui/bootstrap`: a single-
 The topic list shows the gateway's WebSocket chats, including those started in the WebUI or TUI, arranged as the WebUI's overview arranges them: running and waiting topics first, then one section per project. Pins, renames and archives are the WebUI's shared ones, so a change in either shows in both. Chats from other channels are not listed because this client cannot attach to them. Sessions are live across clients: a topic open on the phone and in the WebUI shows the same messages and activity, while the gateway runs each input once.
 
 While nanobot is working, sending a message adds it to the running conversation, as `Enter` does in the TUI. With an empty composer, the stop button sends the gateway's `/stop` command. Tool calls of one uninterrupted run appear as one activity card, which folds into a summary once a finished run has more than four calls; reasoning appears in a collapsed row (**Thinking**, then **Thought**). A failed turn ends with the same notice the TUI shows.
+
+## Styles
+
+**Settings › Style** offers the WebUI's Default, Paper and Sunset. As in the WebUI, the choice is kept on the device, and a style warms the canvas, the user's bubble and the send button. Paper and Sunset paint a scene behind the topic list, fainter and slower behind a topic's messages, with topics on frosted cards over it. The scenes follow `webui/src/styles/theme-styles.css`, and the app bundles the WebUI's artwork straight from `webui/src/assets`, so both clients paint from the same files. Under Reduce Motion the scene holds still; under Reduce Transparency or Increase Contrast a topic's messages sit on the plain canvas. The daytime Sunset doesn't move yet, and the dusk one moves as the WebUI's layered fallback does: the WebUI draws both with a WebGL shader that the app hasn't ported.
 
 ## Tests
 
