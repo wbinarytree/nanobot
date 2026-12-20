@@ -10,6 +10,7 @@ struct ActivityCard: View {
     let isLive: Bool
     @State private var expanded: Bool?
     @State private var openCall: String?
+    @Environment(\.disclose) private var disclose
 
     private var isRunning: Bool { calls.contains { $0.state == .running } }
     /// Short runs and live runs stay open; long finished runs fold into their summary.
@@ -30,12 +31,12 @@ struct ActivityCard: View {
                                 laneCount: graph.laneCount,
                                 isOpen: openCall == call.id
                             ) {
-                                withAnimation(.snappy) { openCall = openCall == call.id ? nil : call.id }
+                                disclose { openCall = openCall == call.id ? nil : call.id }
                             }
                         }
                     }
                     .padding(.top, 8)
-                    .transition(.opacity)
+                    .transition(.reveal)
                 }
             }
             if !notes.isEmpty && (isExpanded || calls.isEmpty) {
@@ -56,7 +57,7 @@ struct ActivityCard: View {
 
     private var header: some View {
         Button {
-            withAnimation(.snappy) { expanded = !isExpanded }
+            disclose { expanded = !isExpanded }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "point.3.filled.connected.trianglepath.dotted")
@@ -107,7 +108,7 @@ struct CallRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             GraphRail(rail, laneCount: laneCount)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(call.label)
                         .font(.subheadline.weight(.medium))
@@ -128,7 +129,8 @@ struct CallRow: View {
                 }
                 if isOpen, let output {
                     ToolOutput(text: output, isError: call.state == .failed)
-                        .transition(.opacity)
+                        .padding(.top, 8)
+                        .transition(.reveal)
                 }
             }
             .padding(.vertical, 6)

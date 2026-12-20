@@ -8,6 +8,8 @@ struct ChatScreen: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var isNearBottom = true
     @State private var confirmsDelete = false
+    @State private var keepsTop = false
+    @State private var releaseTop: Task<Void, Never>?
 
     private var session: SessionSummary? { workspace.sessions.session(for: store.chatId) }
 
@@ -23,15 +25,28 @@ struct ChatScreen: View {
             .frame(maxWidth: .infinity)
         }
         .scrollPosition($position)
-        .defaultScrollAnchor(.bottom)
+        // Open at the end, and keep the end in place as output arrives. A short topic starts at the
+        // top, as in the WebUI, so a row that opens grows down. While a row the reader tapped
+        // opens or closes, keep the top instead: the row stays under the finger.
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(keepsTop ? .top : .bottom, for: .sizeChanges)
+        .defaultScrollAnchor(store.transcript.visibleRows.isEmpty ? .bottom : .top, for: .alignment)
+        .environment(\.disclose, Disclose { holdTop() })
         .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: EdgeInsets.self) { $0.contentInsets } action: { _, _ in
+            // The bars and the keyboard can settle after the end is first shown, and a topic opened
+            // again picks its end before its bars are in: until the reader scrolls, show the end.
+            if !position.isPositionedByUser { position.scrollTo(edge: .bottom) }
+        }
         .onChange(of: store.revision) {
             // Follow new output only while the reader is already at the end.
             if isNearBottom { position.scrollTo(edge: .bottom) }
         }
         .background(Palette.canvas)
-        .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) {
+        // Floats over the transcript, just above the bar. Inside the bar it would make the bar taller
+        // as it came and went, shifting the transcript and hiding the end it points to.
+        .overlay(alignment: .bottom) {
+            ZStack {
                 if !isNearBottom {
                     Button("Jump to latest", systemImage: "arrow.down") {
                         withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
@@ -40,12 +55,17 @@ struct ChatScreen: View {
                     .font(.body.weight(.semibold))
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
+                    .padding(.bottom, 10)
                     .transition(.scale.combined(with: .opacity))
                 }
+            }
+            .animation(.snappy, value: isNearBottom)
+        }
+        .safeAreaBar(edge: .bottom) {
+            VStack(spacing: 10) {
                 ConnectionBanner(status: workspace.status)
                 Composer(store: store, isConnected: workspace.isConnected)
             }
-            .animation(.snappy, value: isNearBottom)
         }
         .navigationTitle(workspace.sessions.title(for: store.chatId))
         .navigationSubtitle(workspace.modelName(for: store.chatId) ?? "")
@@ -111,6 +131,16 @@ struct ChatScreen: View {
         }
     }
 
+    /// For the length of a row's animation, size changes keep the top of the transcript in place.
+    private func holdTop() {
+        keepsTop = true
+        releaseTop?.cancel()
+        releaseTop = Task {
+            try? await Task.sleep(for: .seconds(0.7))
+            if !Task.isCancelled { keepsTop = false }
+        }
+    }
+
     private var transcriptText: String {
         store.transcript.visibleRows.compactMap { row in
             switch row.content {
@@ -121,6 +151,22 @@ struct ChatScreen: View {
         }
         .joined(separator: "\n\n")
     }
+}
+
+/// Opens or closes part of a transcript row. The chat screen supplies it to keep the row where the
+/// reader tapped it: at the end of a topic the scroll view otherwise keeps the end in place, and
+/// pushes the row up by whatever opens.
+struct Disclose {
+    var holdPlace: @MainActor () -> Void = {}
+
+    @MainActor func callAsFunction(_ change: () -> Void) {
+        holdPlace()
+        withAnimation(.snappy, change)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var disclose = Disclose()
 }
 
 /// A brand-new chat: the mark and a few prompts that show what the agent is for.
