@@ -37,6 +37,9 @@ public final class SessionsStore {
     /// Confirmed archive changes, with the number of listings started before the gateway confirmed:
     /// those may still show the old state.
     @ObservationIgnored private var archivedAfter: [String: (archived: Bool, listing: Int)] = [:]
+    /// Run state from the gateway's events, with the number of listings started before each event:
+    /// those listings predate it and must not undo it.
+    @ObservationIgnored private var runAfter: [String: (running: Bool, startedAt: Date?, listing: Int)] = [:]
     @ObservationIgnored private var listingsStarted = 0
     @ObservationIgnored private var listingShown = 0
     @ObservationIgnored private var refresh: Task<Void, Never>?
@@ -83,12 +86,17 @@ public final class SessionsStore {
             defaultProjectPath = loadedPath
             deletedAfter = deletedAfter.filter { $0.value >= listing }
             archivedAfter = archivedAfter.filter { $0.value.listing >= listing }
+            runAfter = runAfter.filter { $0.value.listing >= listing }
             let known = Set(listed.map(\.chatId))
             created = created.filter { !known.contains($0.key) }
             sessions = (listed + created.values).compactMap { session in
                 guard !deleting.contains(session.chatId), deletedAfter[session.chatId] == nil else { return nil }
                 var session = session
                 if let archived = archiving[session.key] ?? archivedAfter[session.key]?.archived { session.archived = archived }
+                if let run = runAfter[session.chatId] {
+                    session.isRunning = run.running
+                    session.runStartedAt = run.startedAt
+                }
                 return session
             }
             selection.formIntersection(sessions.map(\.key))
@@ -165,15 +173,18 @@ public final class SessionsStore {
                     session.isRunning = true
                     if session.runStartedAt == nil { session.runStartedAt = .now }
                 }
+                noteRun(accepted.chatId)
             }
         case .goalStatus(let chatId, let running, _):
             update(chatId) { $0.isRunning = running }
+            noteRun(chatId)
             scheduleRefresh()
         case .turnEnd(let end):
             update(end.chatId) { session in
                 session.isRunning = false
                 session.runStartedAt = nil
             }
+            noteRun(end.chatId)
             scheduleRefresh()
         case .sessionUpdated, .userMessage, .sessionsChanged:
             scheduleRefresh()
@@ -206,6 +217,12 @@ public final class SessionsStore {
         for index in sessions.indices where keys.contains(sessions[index].key) {
             sessions[index].archived = archived
         }
+    }
+
+    /// Listings already under way were read before this run state; they must not undo it.
+    private func noteRun(_ chatId: String) {
+        guard let session = sessions.first(where: { $0.chatId == chatId }) else { return }
+        runAfter[chatId] = (session.isRunning, session.runStartedAt, listingsStarted)
     }
 
     private func update(_ chatId: String, _ change: (inout SessionSummary) -> Void) {
