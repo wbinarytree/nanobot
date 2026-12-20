@@ -10,37 +10,58 @@ struct ChatScreen: View {
     @State private var confirmsDelete = false
     @State private var keepsTop = false
     @State private var releaseTop: Task<Void, Never>?
+    /// Room below the transcript's end. A scroll view can't show past its end, so a row that closes
+    /// there would pull everything above it down; the room takes its place until it's scrolled away.
+    @State private var roomBelow: CGFloat = 0
+    @State private var scroll = ScrollMemo()
 
     private var session: SessionSummary? { workspace.sessions.session(for: store.chatId) }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
-                content
+            VStack(spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    content
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                Color.clear.frame(height: roomBelow)
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-            .padding(.bottom, 20)
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
         }
         .scrollPosition($position)
         // Open at the end, and keep the end in place as output arrives. A short topic starts at the
         // top, as in the WebUI, so a row that opens grows down. While a row the reader tapped
-        // opens or closes, keep the top instead: the row stays under the finger.
+        // opens or closes, keep the top instead: the row stays under the finger. Output that
+        // arrives while there's room below the end fills the room before anything moves.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(keepsTop ? .top : .bottom, for: .sizeChanges)
+        .defaultScrollAnchor(keepsTop || roomBelow > 0 ? .top : .bottom, for: .sizeChanges)
         .defaultScrollAnchor(store.transcript.visibleRows.isEmpty ? .bottom : .top, for: .alignment)
         .environment(\.disclose, Disclose { holdTop() })
         .scrollDismissesKeyboard(.interactively)
         .onScrollGeometryChange(for: EdgeInsets.self) { $0.contentInsets } action: { _, _ in
             // The bars and the keyboard can settle after the end is first shown, and a topic opened
             // again picks its end before its bars are in: until the reader scrolls, show the end.
-            if !position.isPositionedByUser { position.scrollTo(edge: .bottom) }
+            if !position.isPositionedByUser {
+                roomBelow = 0
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
+            scroll.geometry = new
+            fitRoom(old: old, new: new)
         }
         .onChange(of: store.revision) {
-            // Follow new output only while the reader is already at the end.
-            if isNearBottom { position.scrollTo(edge: .bottom) }
+            // Follow new output only while the reader is already at the end, and not while a row
+            // they tapped is still moving. Room below the end takes the output first.
+            guard !keepsTop else { return }
+            if roomBelow > 0 {
+                scroll.followsOutput = isNearBottom
+            } else if isNearBottom {
+                position.scrollTo(edge: .bottom)
+            }
         }
         .background(Palette.canvas)
         // Floats over the transcript, just above the bar. Inside the bar it would make the bar taller
@@ -49,6 +70,7 @@ struct ChatScreen: View {
             ZStack {
                 if !isNearBottom {
                     Button("Jump to latest", systemImage: "arrow.down") {
+                        roomBelow = 0
                         withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
                     }
                     .labelStyle(.iconOnly)
@@ -131,14 +153,42 @@ struct ChatScreen: View {
         }
     }
 
-    /// For the length of a row's animation, size changes keep the top of the transcript in place.
+    /// For the length of a row's animation, size changes keep the top of the transcript in place,
+    /// with room below the end for whatever closes there. Once the row settles, only the room that
+    /// shows on screen stays.
     private func holdTop() {
         keepsTop = true
+        if let geometry = scroll.geometry { roomBelow = max(roomBelow, geometry.containerSize.height) }
         releaseTop?.cancel()
         releaseTop = Task {
             try? await Task.sleep(for: .seconds(0.7))
-            if !Task.isCancelled { keepsTop = false }
+            guard !Task.isCancelled else { return }
+            keepsTop = false
+            if let geometry = scroll.geometry { fitRoom(old: geometry, new: geometry) }
         }
+    }
+
+    /// Keeps only the room below the end that's on screen, so the reader never scrolls into it, and
+    /// none at all once the transcript fits without it. Output that outgrows the room is followed,
+    /// as at any end.
+    private func fitRoom(old: ScrollGeometry, new: ScrollGeometry) {
+        guard roomBelow > 0, !keepsTop else { return }
+        let end = new.contentSize.height - roomBelow
+        // The container is the part between the bars, which starts at the offset plus the top inset.
+        let shownTo = new.contentOffset.y + new.contentInsets.top + new.containerSize.height
+        if scroll.followsOutput {
+            if abs(new.contentOffset.y - old.contentOffset.y) > 0.5 {
+                scroll.followsOutput = false
+            } else if end > shownTo + 0.5 {
+                scroll.followsOutput = false
+                roomBelow = 0
+                position.scrollTo(edge: .bottom)
+                return
+            }
+        }
+        let atTop = new.contentOffset.y <= -new.contentInsets.top + 0.5
+        let needed = atTop ? 0 : max(0, shownTo - end)
+        if needed < roomBelow { roomBelow = needed < 1 ? 0 : needed }
     }
 
     private var transcriptText: String {
@@ -153,9 +203,16 @@ struct ChatScreen: View {
     }
 }
 
+/// What the chat screen keeps of its scroll view between updates, without redrawing for it.
+@MainActor private final class ScrollMemo {
+    var geometry: ScrollGeometry?
+    /// New output arrived while the reader was at the end, with room below it.
+    var followsOutput = false
+}
+
 /// Opens or closes part of a transcript row. The chat screen supplies it to keep the row where the
 /// reader tapped it: at the end of a topic the scroll view otherwise keeps the end in place, and
-/// pushes the row up by whatever opens.
+/// pushes the row up by whatever opens, or pulls it down by whatever closes.
 struct Disclose {
     var holdPlace: @MainActor () -> Void = {}
 

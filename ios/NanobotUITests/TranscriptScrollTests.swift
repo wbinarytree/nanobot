@@ -55,6 +55,60 @@ final class TranscriptScrollTests: XCTestCase {
         XCTAssertLessThan(end.frame.maxY, composer.frame.minY, "the end shows above the composer")
     }
 
+    /// At the very end, a trace that folds leaves room below instead of pulling the transcript down,
+    /// and the room goes once the reader has scrolled it away.
+    @MainActor
+    func testATraceFoldsInPlaceAtTheEndOfATopic() {
+        app.staticTexts["Speed up the WebUI test suite"].tap()
+        send("Is it safe to merge")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.staticTexts["Speed up the WebUI test suite"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        sleep(2)
+        let gap = gapBelow(last(answers))
+        assertStaysInPlace(last(traces))
+        last(traces).tap()
+        sleep(1)
+        XCTAssertGreaterThan(gapBelow(last(answers)), gap + 10, "the fold leaves room below")
+
+        let back = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        back.press(forDuration: 0.1, thenDragTo: back.withOffset(CGVector(dx: 0, dy: 200)), withVelocity: .slow, thenHoldForDuration: 0.4)
+        let ahead = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        ahead.press(forDuration: 0.1, thenDragTo: ahead.withOffset(CGVector(dx: 0, dy: -400)), withVelocity: .slow, thenHoldForDuration: 0.4)
+        sleep(1)
+        XCTAssertEqual(gapBelow(last(answers)), gap, accuracy: 2, "the end sits where it did, with no room below")
+    }
+
+    /// Output that arrives after a fold at the end fills the room the fold left, then is followed.
+    @MainActor
+    func testNewOutputFillsTheRoomAFoldLeaves() {
+        app.staticTexts["Speed up the WebUI test suite"].tap()
+        send("Is it safe to merge")
+        sleep(1)
+        let gap = gapBelow(last(answers))
+        let trace = last(traces)
+        let top = trace.frame.minY
+        trace.tap()
+        sleep(1)
+        XCTAssertEqual(trace.frame.minY, top, accuracy: 1, "folded in place")
+        send("And the tests?")
+        sleep(1)
+        XCTAssertEqual(gapBelow(last(answers)), gap, accuracy: 2, "the end follows the new answer")
+    }
+
+    private var answers: XCUIElementQuery {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'This is the demo gateway'"))
+    }
+
+    private var traces: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "value IN {'Expanded', 'Collapsed'}"))
+    }
+
+    @MainActor
+    private func gapBelow(_ element: XCUIElement) -> CGFloat {
+        composer.frame.minY - element.frame.maxY
+    }
+
     @MainActor
     private func send(_ text: String) {
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
