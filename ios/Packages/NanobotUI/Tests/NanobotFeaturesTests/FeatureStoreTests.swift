@@ -468,6 +468,31 @@ private func settle() async {
         #expect(workspace.sessions.catalog.topic(for: "c")?.pinned == true)
     }
 
+    @Test func aListingStartedBeforeATurnCannotHideOrRestartIt() async {
+        let gateway = FakeGateway()
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")]
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        gateway.holdsListings = true
+        // This listing is read before the turn starts, and finishes after.
+        let beforeStart = Task { await workspace.sessions.load() }
+        await settle()
+        gateway.emit(.messageAccepted(MessageAccepted(chatId: "c", turnId: "t", startsTurn: true)))
+        await settle()
+        gateway.releaseListings()
+        await beforeStart.value
+        #expect(workspace.sessions.session(for: "c")?.isRunning == true, "still running")
+
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Chat", isRunning: true, runStartedAt: .now)]
+        let beforeEnd = Task { await workspace.sessions.load() }
+        await settle()
+        gateway.emit(.turnEnd(TurnEnd(chatId: "c", turnId: "t")))
+        await settle()
+        gateway.releaseListings()
+        await beforeEnd.value
+        #expect(workspace.sessions.session(for: "c")?.isRunning == false, "still finished")
+    }
+
     @Test func deletingTheOpenChatClearsTheSelection() async {
         let gateway = FakeGateway()
         let session = SessionSummary(key: "websocket:c", chatId: "c", title: "Chat")
