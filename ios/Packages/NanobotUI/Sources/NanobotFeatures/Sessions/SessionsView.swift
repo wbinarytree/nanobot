@@ -14,7 +14,7 @@ struct SessionsView: View {
     @State private var pendingDelete: [Topic] = []
     @FocusState private var searchFocused: Bool
     @State private var screen = ScreenMetrics()
-    @Environment(\.themeStyle) private var style
+    @Environment(\.theme) private var theme
 
     private var store: SessionsStore { workspace.sessions }
     private var catalog: TopicCatalog { store.catalog }
@@ -28,7 +28,7 @@ struct SessionsView: View {
                 openSections(catalog)
             }
         }
-        .modifier(TopicListStyle(painted: style.isPainted))
+        .modifier(TopicListStyle(surfaces: theme.surfaces))
         .environment(\.defaultMinListRowHeight, 44)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, heroInset, for: .scrollContent)
@@ -38,7 +38,7 @@ struct SessionsView: View {
                 top: proxy.safeAreaInsets.top
             )
         } action: { screen = $0 }
-        .themedBackground(.hero)
+        .sceneLens(.open)
         .overlay { emptyState(catalog) }
         .refreshable { await store.load() }
         .safeAreaBar(edge: .top) { header(catalog) }
@@ -113,9 +113,8 @@ struct SessionsView: View {
     /// Over a style's scene the first card starts lower, leaving the scene's horizon in view, as the
     /// WebUI's overview does on a phone. Searching and selecting give the space back to the list.
     private var heroInset: CGFloat {
-        guard style.isPainted, !isSearching, store.selection.isEmpty, !store.showsArchive else { return 0 }
-        let horizon = style == .sunset ? 0.44 : 0.3
-        return max(0, screen.height * horizon - screen.top)
+        guard let scene = theme.scene, !isSearching, store.selection.isEmpty, !store.showsArchive else { return 0 }
+        return max(0, screen.height * scene.horizon - screen.top)
     }
 
     private func rows(_ topics: [Topic]) -> some View {
@@ -282,15 +281,14 @@ private struct ScreenMetrics: Equatable {
     var top: CGFloat = 0
 }
 
-/// Plain rows on the canvas; frosted cards over a style's scene.
+/// Plain rows on the canvas; frosted cards over a scene.
 private struct TopicListStyle: ViewModifier {
-    let painted: Bool
+    let surfaces: ThemeSurfaces
 
     func body(content: Content) -> some View {
-        if painted {
-            content.listStyle(.insetGrouped).listSectionSpacing(14)
-        } else {
-            content.listStyle(.plain)
+        switch surfaces {
+        case .frosted: content.listStyle(.insetGrouped).listSectionSpacing(14)
+        case .plain: content.listStyle(.plain)
         }
     }
 }

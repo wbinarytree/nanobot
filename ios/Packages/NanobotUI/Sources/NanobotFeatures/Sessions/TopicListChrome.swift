@@ -6,7 +6,7 @@ import SwiftUI
 struct TopicSectionHeader<Actions: View>: View {
     let title: String
     @ViewBuilder let actions: () -> Actions
-    @Environment(\.themeStyle) private var style
+    @Environment(\.theme) private var theme
 
     init(title: String, @ViewBuilder actions: @escaping () -> Actions = { EmptyView() }) {
         self.title = title
@@ -31,23 +31,25 @@ struct TopicSectionHeader<Actions: View>: View {
             .frame(height: 30)
             Rectangle().fill(Palette.hairline.opacity(0.6)).frame(height: 0.5)
         }
-        .padding(.top, style.isPainted ? 6 : 14)
+        .padding(.top, frosted ? 6 : 14)
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
         .listRowInsets(EdgeInsets())
-        .background(style.isPainted ? Color.clear : Palette.canvas)
+        .background(frosted ? Color.clear : theme.colors.canvas)
     }
+
+    private var frosted: Bool { theme.surfaces == .frosted }
 }
 
-/// A list of topics under its header. Over a style's scene the header moves into the frosted card,
+/// A list of topics under its header. On frosted surfaces the header moves into the card,
 /// where it stays legible, as the WebUI's overview keeps its headers inside the panel.
 struct TopicSection<Header: View, Rows: View>: View {
     @ViewBuilder let header: () -> Header
     @ViewBuilder let rows: () -> Rows
-    @Environment(\.themeStyle) private var style
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        if style.isPainted {
+        if theme.surfaces == .frosted {
             Section {
                 header().listRowBackground(SurfaceBackground())
                 rows()

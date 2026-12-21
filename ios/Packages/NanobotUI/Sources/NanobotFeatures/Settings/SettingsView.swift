@@ -7,7 +7,7 @@ struct SettingsView: View {
     let signOut: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmsSignOut = false
-    @AppStorage(ThemeStyle.storageKey) private var themeStyle: ThemeStyle = .default
+    @AppStorage(ThemePreset.storageKey) private var preset: ThemePreset = .default
 
     var body: some View {
         NavigationStack {
@@ -32,7 +32,7 @@ struct SettingsView: View {
                 .listRowBackground(surface)
 
                 Section {
-                    StylePicker(selection: $themeStyle)
+                    StylePicker(selection: $preset)
                 } header: {
                     Text("Style")
                 } footer: {
@@ -65,7 +65,7 @@ struct SettingsView: View {
                 .listRowBackground(surface)
             }
             .scrollContentBackground(.hidden)
-            .themedBackground(.page)
+            .sceneLens(.page)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -81,12 +81,13 @@ struct SettingsView: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .presentationBackground { ThemeBackdrop(.page) }
+        // A sheet is its own layer, so it holds its own still of the scene.
+        .presentationBackground { SceneBackdrop(still: true) }
     }
 
-    /// Frosted rows over a style's picture; the system's rows under Default.
+    /// Frosted rows over a scene; the system's rows on a plain canvas.
     private var surface: SurfaceBackground? {
-        themeStyle.isPainted ? SurfaceBackground() : nil
+        preset.theme.surfaces == .frosted ? SurfaceBackground() : nil
     }
 
     private static var version: String {
