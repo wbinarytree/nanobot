@@ -90,8 +90,7 @@ public struct SceneBackdrop: View {
     private var motion: SceneMotion? {
         let calm = reduceTransparency || contrast == .increased
         guard !still, !reduceMotion, !calm, !lowPower else { return nil }
-        // Slowed, the scene also draws half as often.
-        return SceneMotion(clock: clock, interval: slow ? 1.0 / 15 : 1.0 / 30, paused: phase != .active)
+        return SceneMotion(clock: clock, slow: slow, paused: phase != .active)
     }
 }
 
@@ -160,11 +159,14 @@ struct Stage {
     var portrait: Bool { phone && size.width <= size.height * 0.9 }
 }
 
-/// What a moving scene runs on: its clock, its frame interval, and whether it's paused.
+/// What a moving scene runs on: its clock, whether it's slowed, and whether it's paused.
 struct SceneMotion {
     let clock: SceneClock
-    let interval: Double
+    let slow: Bool
     let paused: Bool
+
+    /// How often the scene's layers redraw: slowed, they also redraw half as often.
+    var interval: Double { slow ? 1.0 / 15 : 1.0 / 30 }
 }
 
 /// The layers of a scene that move, redrawn at the scene's pace. Still layers stay outside it.
