@@ -52,6 +52,7 @@ extension View {
 public struct SceneBackdrop: View {
     private let still: Bool
     private let slow: Bool
+    private let upright: Bool
     @Environment(\.theme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,9 +62,12 @@ public struct SceneBackdrop: View {
     @State private var clock = SceneClock()
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-    public init(still: Bool = false, slow: Bool = false) {
+    /// `upright` keeps the composition for a phone held upright however short the backdrop gets, for a
+    /// sheet that is dragged between heights.
+    public init(still: Bool = false, slow: Bool = false, upright: Bool = false) {
         self.still = still
         self.slow = slow
+        self.upright = upright
     }
 
     public var body: some View {
@@ -71,7 +75,7 @@ public struct SceneBackdrop: View {
             theme.colors.canvas
             if let scene = theme.scene {
                 GeometryReader { proxy in
-                    let stage = Stage(size: proxy.size, dark: scheme == .dark, motion: motion)
+                    let stage = Stage(size: proxy.size, dark: scheme == .dark, upright: upright, motion: motion)
                     switch scene {
                     case .paper: PaperScene(stage: stage)
                     case .sunset: SunsetScene(stage: stage)
@@ -79,12 +83,18 @@ public struct SceneBackdrop: View {
                 }
             }
         }
-        .onChange(of: slow, initial: true) { clock.setRate(slow ? 0.5 : 1) }
+        .onChange(of: rate, initial: true) { clock.setRate(rate) }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// The scene's time stops with its picture while the app isn't active, so it resumes where it was.
+    private var rate: Double {
+        guard phase == .active else { return 0 }
+        return slow ? 0.5 : 1
     }
 
     private var motion: SceneMotion? {
@@ -103,13 +113,15 @@ struct SceneVeil: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        if let scene = theme.scene, lens != .open {
+        if let scene = theme.scene {
             GeometryReader { proxy in
                 veil(scene, phone: proxy.size.width < 640)
             }
             .ignoresSafeArea()
         } else {
-            Color.clear
+            // Without a scene each screen carries its own canvas, so its rows and the space around them
+            // dim as one while another screen slides over.
+            theme.colors.canvas.ignoresSafeArea()
         }
     }
 
@@ -151,12 +163,14 @@ struct SceneVeil: View {
 struct Stage {
     let size: CGSize
     let dark: Bool
+    /// Keeps the upright phone composition at any height.
+    let upright: Bool
     /// Nil holds the scene still.
     let motion: SceneMotion?
 
     /// The stylesheet's phone rules: `max-width: 639px` and `max-aspect-ratio: 9/10`.
     var phone: Bool { size.width < 640 }
-    var portrait: Bool { phone && size.width <= size.height * 0.9 }
+    var portrait: Bool { phone && (upright || size.width <= size.height * 0.9) }
 }
 
 /// What a moving scene runs on: its clock, whether it's slowed, and whether it's paused.
@@ -186,8 +200,8 @@ struct Moving<Content: View>: View {
     }
 }
 
-/// A scene's own time, in seconds. It can run slower, and a new speed picks up where the old one left
-/// off, so the picture never jumps.
+/// A scene's own time, in seconds. It can run slower or stop, and a new speed picks up where the old
+/// one left off, so the picture never jumps.
 @MainActor
 final class SceneClock {
     private var anchor: Date

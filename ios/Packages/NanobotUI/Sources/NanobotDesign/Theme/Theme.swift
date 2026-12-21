@@ -44,14 +44,20 @@ public struct ThemeColors: Equatable, Sendable {
     public var userBubble: Color
     /// The send button.
     public var accent: Color
+    /// The send button's arrow.
+    public var onAccent: Color
 
-    public static let neutral = ThemeColors(canvas: Palette.canvas, userBubble: Palette.userBubble, accent: Palette.brand)
+    public static let neutral = ThemeColors(
+        canvas: Palette.canvas, userBubble: Palette.userBubble, accent: Palette.brand, onAccent: .white
+    )
 
-    /// The WebUI's styled tokens: `--background`, `--style-message` and `--style-accent`.
+    /// The WebUI's styled tokens: `--background`, `--style-message` and `--style-accent`. Its send arrow
+    /// takes the background's colour, dark on the lighter orange at dusk.
     public static let warm = ThemeColors(
         canvas: Color(light: 0xFCFAF8, dark: 0x1D1E20),
         userBubble: Color(light: 0xF8EDE0, dark: 0x39332F),
-        accent: Color(light: 0xC85214, dark: 0xEF9847)
+        accent: Color(light: 0xC85214, dark: 0xEF9847),
+        onAccent: Color(light: 0xFCFAF8, dark: 0x1D1E20)
     )
 }
 
@@ -67,11 +73,13 @@ extension EnvironmentValues {
     @Entry public var theme: Theme = ThemePreset.default.theme
 }
 
-/// A list row's surface: the canvas under plain surfaces, a frosted card over a scene.
+/// A list row's surface: the canvas under plain surfaces, a frosted card over a scene. The card turns
+/// solid under Reduce Transparency and Increase Contrast, as the WebUI's glass does.
 public struct SurfaceBackground: View {
     private let highlighted: Bool
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     /// `--liquid-glass-surface-bg`: the card's tint over the frost.
     private static let frost = Color(light: 0xFFFFFF, dark: 0x313133)
@@ -83,9 +91,10 @@ public struct SurfaceBackground: View {
     public var body: some View {
         switch theme.surfaces {
         case .frosted:
+            let solid = reduceTransparency || contrast == .increased
             ZStack {
-                if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
-                Self.frost.opacity(reduceTransparency ? 1 : 0.7)
+                if !solid { Rectangle().fill(.ultraThinMaterial) }
+                Self.frost.opacity(solid ? 1 : 0.7)
                 if highlighted { Palette.ink.opacity(0.06) }
             }
         case .plain:

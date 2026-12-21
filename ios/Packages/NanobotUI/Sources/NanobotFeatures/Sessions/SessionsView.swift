@@ -111,9 +111,10 @@ struct SessionsView: View {
     }
 
     /// Over a style's scene the first card starts lower, leaving the scene's horizon in view, as the
-    /// WebUI's overview does on a phone. Searching and selecting give the space back to the list.
+    /// WebUI's overview does on a phone. Searching gives the space back to the list. Selecting doesn't:
+    /// the rows would move between one tap and the next.
     private var heroInset: CGFloat {
-        guard let scene = theme.scene, !isSearching, store.selection.isEmpty, !store.showsArchive else { return 0 }
+        guard let scene = theme.scene, !isSearching, !store.showsArchive else { return 0 }
         return max(0, screen.height * scene.horizon - screen.top)
     }
 
@@ -282,7 +283,7 @@ private struct ScreenMetrics: Equatable {
 }
 
 /// Plain rows on the canvas; frosted cards over a scene.
-private struct TopicListStyle: ViewModifier {
+struct TopicListStyle: ViewModifier {
     let surfaces: ThemeSurfaces
 
     func body(content: Content) -> some View {

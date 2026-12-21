@@ -1,10 +1,10 @@
 import MetalKit
 import SwiftUI
 
-/// The moving Sunset: the WebUI's shader (`Sunset.metal`) drawn over the still picture. By day it
+/// The moving Sunset: the WebUI's shader (`SunsetShader`) drawn over the still picture. By day it
 /// paints the whole sky, the clouds, the setting sun and the mist in the valleys; at dusk it lays the
 /// clouds, stars and mist over the painted art. It fades in once its first frame is ready, and draws
-/// at the WebUI's pace and pixel budget: 24 frames a second, 12 while slowed.
+/// at the WebUI's pace and pixel budget: 24 frames a second, and 12 smaller ones while slowed.
 struct SunsetCanvas: UIViewRepresentable {
     let dark: Bool
     let portrait: Bool
@@ -25,12 +25,11 @@ struct SunsetCanvas: UIViewRepresentable {
 }
 
 final class SunsetView: MTKView {
-    /// The WebUI's budget for its hero canvas.
-    nonisolated static let pixelBudget: CGFloat = 1_200_000
-
     var portrait = false
-    /// Fades the birds out, as the WebUI's reading view leaves them out.
-    var quiet = false
+    /// While a topic is open: a smaller canvas, and no birds, as in the WebUI's reading view.
+    var quiet = false {
+        didSet { if quiet != oldValue { setNeedsLayout() } }
+    }
 
     private let clock: SceneClock
     private let dark: Bool
@@ -67,16 +66,18 @@ final class SunsetView: MTKView {
         fatalError("init(coder:) is not supported")
     }
 
-    /// The WebUI's canvas size: at most 1.5 pixels a point, and no more than the budget in all.
-    nonisolated static func drawableSize(for size: CGSize, displayScale: CGFloat) -> CGSize {
+    /// The WebUI's canvas size: at most 1.5 pixels a point, and no more than its budget in all, which
+    /// is smaller for its reading view.
+    nonisolated static func drawableSize(for size: CGSize, displayScale: CGFloat, quiet: Bool) -> CGSize {
         guard size.width > 0, size.height > 0 else { return .zero }
-        let scale = min(displayScale, 1.5, (pixelBudget / (size.width * size.height)).squareRoot())
+        let budget: CGFloat = quiet ? 520_000 : 1_200_000
+        let scale = min(displayScale, 1.5, (budget / (size.width * size.height)).squareRoot())
         return CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let size = Self.drawableSize(for: bounds.size, displayScale: traitCollection.displayScale)
+        let size = Self.drawableSize(for: bounds.size, displayScale: traitCollection.displayScale, quiet: quiet)
         if size != drawableSize, size != .zero { drawableSize = size }
     }
 
@@ -108,7 +109,7 @@ final class SunsetView: MTKView {
     }
 }
 
-/// `SunsetUniforms` in `Sunset.metal`.
+/// `SunsetUniforms` in `SunsetShader.source`.
 struct SunsetUniforms {
     var resolution: SIMD2<Float>
     var time: Float
@@ -139,6 +140,8 @@ struct SunsetKit: @unchecked Sendable {
     func draw(_ uniforms: SunsetUniforms, with encoder: MTLRenderCommandEncoder) {
         var uniforms = uniforms
         encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<SunsetUniforms>.stride, index: 0)
+        encoder.setVertexTexture(maps[0], index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SunsetUniforms>.stride, index: 0)
         for (index, map) in maps.enumerated() {
             encoder.setFragmentTexture(map, index: index)

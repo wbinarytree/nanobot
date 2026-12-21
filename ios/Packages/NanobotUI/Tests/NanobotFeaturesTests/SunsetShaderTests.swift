@@ -32,12 +32,17 @@ import Testing
 
     @Test func theCanvasKeepsTheWebUIsPixelBudget() {
         // A phone draws 1.5 pixels a point, as the WebUI caps it.
-        #expect(SunsetView.drawableSize(for: CGSize(width: 402, height: 874), displayScale: 3)
-            == CGSize(width: 603, height: 1311))
+        let phone = CGSize(width: 402, height: 874)
+        #expect(SunsetView.drawableSize(for: phone, displayScale: 3, quiet: false) == CGSize(width: 603, height: 1311))
         // A large iPad stays near the budget of 1.2 million pixels.
-        let pad = SunsetView.drawableSize(for: CGSize(width: 1376, height: 1032), displayScale: 2)
-        #expect(pad == CGSize(width: 1265, height: 949))
-        #expect(SunsetView.drawableSize(for: .zero, displayScale: 3) == .zero)
+        let pad = CGSize(width: 1376, height: 1032)
+        #expect(SunsetView.drawableSize(for: pad, displayScale: 2, quiet: false) == CGSize(width: 1265, height: 949))
+        // While a topic is open, both stay near the reading view's 520 thousand.
+        for size in [phone, pad] {
+            let quiet = SunsetView.drawableSize(for: size, displayScale: 2, quiet: true)
+            #expect(abs(quiet.width * quiet.height - 520_000) < 1_000, "\(quiet)")
+        }
+        #expect(SunsetView.drawableSize(for: .zero, displayScale: 3, quiet: false) == .zero)
     }
 
     private func draw(dark: Bool) throws -> Frame {
