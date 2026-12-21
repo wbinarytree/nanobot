@@ -1,3 +1,5 @@
+import ImageIO
+import Metal
 import SwiftUI
 import UIKit
 
@@ -14,6 +16,30 @@ enum ThemeArt {
               let image = UIImage(contentsOfFile: url.path)?.preparingForDisplay() else { return nil }
         images[name] = image
         return image
+    }
+
+    /// The picture as a texture for a shader, decoded without colour conversion, premultiplied, and
+    /// not kept: only the shader holds it.
+    nonisolated static func texture(_ name: String, device: MTLDevice) -> MTLTexture? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "webp"),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let space = image.colorSpace?.model == .rgb ? image.colorSpace : CGColorSpace(name: CGColorSpace.sRGB)
+        guard let space, let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: image.width, height: image.height, mipmapped: false
+        )
+        descriptor.usage = .shaderRead
+        guard let data = context.data, let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0, withBytes: data,
+            bytesPerRow: context.bytesPerRow
+        )
+        return texture
     }
 
     /// The image `points` wide, to tile at the stylesheet's `background-size`.

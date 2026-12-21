@@ -35,6 +35,10 @@ targets:
         includes:
           - "paper-*.webp"
           - "sunset-*.webp"
+        # The WebUI's dusk cloud banks stand in for its shader where WebGL is missing; the app's
+        # shader runs on Metal, which every supported device has.
+        excludes:
+          - "sunset-clouds-*.webp"
     dependencies:
       - package: NanobotUI
         product: NanobotFeatures
