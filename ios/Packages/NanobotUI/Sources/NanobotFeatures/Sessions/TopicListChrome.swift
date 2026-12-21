@@ -21,6 +21,8 @@ struct TopicSectionHeader<Actions: View>: View {
                     .tracking(0.2)
                     .foregroundStyle(Palette.muted.opacity(0.8))
                     .lineLimit(1)
+                    // Inside a card the header is a plain row, which VoiceOver wouldn't call a heading.
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 HStack(spacing: 2) { actions() }
                     .labelStyle(.iconOnly)

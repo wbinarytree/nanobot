@@ -1,8 +1,8 @@
 import Synchronization
 import Metal
 
-/// The WebUI's Sunset shader, `webui/src/components/thread/sunset.frag`, ported line for line. Two
-/// things differ:
+/// The WebUI's Sunset shader, `sunset.frag` and the vertex stage in `sunset.ts` (both in
+/// `webui/src/components/thread`), ported line for line. Two things differ:
 /// - The WebUI's reading mode isn't here. The app keeps one scene behind the window: while a topic is
 ///   open it runs at half speed under the topic's veil, and `birds` fades the flock out.
 /// - The maps arrive premultiplied, so the ridges are laid over as premultiplied colour.
@@ -43,6 +43,8 @@ enum SunsetShader {
 
     struct SunsetCorner {
         float4 position [[position]];
+        float2 sun [[flat]];
+        float warmth [[flat]];
     };
 
     constexpr sampler tiled(address::repeat, filter::linear);
@@ -241,10 +243,19 @@ enum SunsetShader {
         return mist + outCol * (1. - mist.a);
     }
 
-    vertex SunsetCorner sunsetVertex(uint id [[vertex_id]]) {
+    // The daylight sun and its warmth are the same for every pixel, so they're worked out here.
+    vertex SunsetCorner sunsetVertex(uint id [[vertex_id]], constant SunsetUniforms& u [[buffer(0)]],
+                                     texture2d<float> wind [[texture(0)]]) {
         float2 p = float2(float((id << 1) & 2), float(id & 2));
         SunsetCorner corner;
         corner.position = float4(p * 2. - 1., 0., 1.);
+        corner.sun = float2(0.);
+        corner.warmth = 0.;
+        if (u.dark != 0) return corner;
+        float set = 1. - exp(-u.time / 115.);
+        corner.sun = float2(.747 + .024 * set, .657 + .058 * set);
+        float veil = smoothstep(.06, .46, vapor(wind, corner.sun, u.time));
+        corner.warmth = (1. - .39 * veil) * (1. - .17 * set);
         return corner;
     }
 
@@ -265,11 +276,9 @@ enum SunsetShader {
             return nightMotion(wind, art, layers, px, size, p, t, intro, u.birds);
         }
 
-        float set = 1. - exp(-t / 115.);
-        float2 sun = float2(.747 + .024 * set, .657 + .058 * set);
+        float2 sun = in.sun;
         float r = length((p - sun) * float2(1.6, 1.));
-        float veil = smoothstep(.06, .46, vapor(wind, sun, t));
-        float warmth = (1. - .39 * veil) * (1. - .17 * set);
+        float warmth = in.warmth;
         float glow = exp(-r * r * 31.) * warmth;
         float3 sky = mix(float3(198., 216., 227.) / 255., float3(255., 240., 222.) / 255., smoothstep(-.13, .53, p.y));
         sky = mix(sky, float3(255., 188., 132.) / 255., smoothstep(.42, .75, p.y));

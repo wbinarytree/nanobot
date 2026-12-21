@@ -9,6 +9,8 @@ final class TopicListTests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchEnvironment = ["NANOBOT_DEMO": "1"]
+        // Whatever style was chosen on this device, tests start in the default one.
+        app.launchArguments = ["-nanobot.themeStyle", "default"]
         app.launch()
         XCTAssertTrue(app.buttons["Topic actions for Morning briefing"].waitForExistence(timeout: 10))
     }
@@ -86,7 +88,23 @@ final class TopicListTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectingOverASceneKeepsTheRowsInPlace() {
+        app.launchArguments = ["-nanobot.themeStyle", "sunset"]
+        app.launch()
+        let row = app.staticTexts["SQLite or DuckDB for gateway logs?"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let top = row.frame.minY
+        app.buttons["Select: SQLite or DuckDB for gateway logs?"].tap()
+        XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 2))
+        XCTAssertEqual(row.frame.minY, top, accuracy: 1, "the next tap lands on the row it aimed at")
+    }
+
+    @MainActor
     func testChosenStylePaintsTheAppAndStaysAfterRelaunch() {
+        // The launch argument would hide the choice this test saves.
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.buttons["Topic actions for Morning briefing"].waitForExistence(timeout: 10))
         for style in ["Paper", "Sunset"] {
             choose(style)
             attach("\(style) topics")
@@ -102,7 +120,6 @@ final class TopicListTests: XCTestCase {
         XCTAssertTrue(app.buttons["Topic actions for Morning briefing"].waitForExistence(timeout: 10))
         openSettings()
         XCTAssertTrue(app.buttons["Sunset"].isSelected, "the style is kept on the device")
-        // The other tests expect the default style.
         app.buttons["Default"].tap()
         XCTAssertTrue(app.buttons["Default"].isSelected)
     }

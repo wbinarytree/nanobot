@@ -82,7 +82,7 @@ struct SettingsView: View {
         }
         .presentationDetents([.medium, .large])
         // A sheet is its own layer, so it holds its own still of the scene.
-        .presentationBackground { SceneBackdrop(still: true) }
+        .presentationBackground { SceneBackdrop(still: true, upright: true) }
     }
 
     /// Frosted rows over a scene; the system's rows on a plain canvas.
