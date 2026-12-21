@@ -64,8 +64,7 @@ struct PaperBackdrop: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // With the scene on top, the picture underneath is only the paper; still, it carries the light beam too.
-            PaperBase(size: stage.size, dark: stage.dark, beam: !stage.moving)
+            PaperBase(size: stage.size, dark: stage.dark)
                 .opacity(baseOpacity)
             if stage.moving {
                 TimelineView(.animation(minimumInterval: stage.frameInterval)) { timeline in
@@ -79,17 +78,16 @@ struct PaperBackdrop: View {
     private var baseOpacity: Double {
         switch stage.placement {
         case .hero: 1
-        case .reading: stage.phone ? 0.6 : 0.78
+        case .reading: stage.phone ? 0.6 : 0.45
         case .page: 0.9
         }
     }
 }
 
-/// `--style-paper-base`, or `--style-paper` with the beam when nothing moves above it.
+/// `--style-paper`: the sheet under the moving scene, or alone when nothing moves.
 struct PaperBase: View {
     let size: CGSize
     let dark: Bool
-    let beam: Bool
 
     var body: some View {
         Canvas { context, size in
@@ -97,26 +95,20 @@ struct PaperBase: View {
             if dark {
                 context.fillLinear(rect, angle: 180, [CSSStop(0x2425_2AFF, 0), CSSStop(0x1E20_24FF, 0.5), CSSStop(0x1C1D_1EFF, 1)])
                 context.fillFarthestCorner(rect, at: UnitPoint(x: 0.05, y: 0.75), [CSSStop(0x83A0_C118, 0), CSSStop(nil, 0.55)])
-                context.fillFarthestCorner(rect, at: UnitPoint(x: 0.96, y: 0.05), beam
-                    ? [CSSStop(0xC480_4A23, 0), CSSStop(nil, 0.6)] : [CSSStop(0xE098_496E, 0), CSSStop(nil, 0.58)])
-                if beam {
-                    context.fillLinear(rect, angle: 122, [
-                        CSSStop(nil, 0.5), CSSStop(0x1012_1714, 0.57), CSSStop(0xFFBE_7212, 0.65),
-                        CSSStop(0x1012_1710, 0.7), CSSStop(0xFFBE_7218, 0.78), CSSStop(nil, 0.86),
-                    ])
-                }
+                context.fillFarthestCorner(rect, at: UnitPoint(x: 0.96, y: 0.05), [CSSStop(0xC480_4A23, 0), CSSStop(nil, 0.6)])
+                context.fillLinear(rect, angle: 122, [
+                    CSSStop(nil, 0.5), CSSStop(0x1012_1714, 0.57), CSSStop(0xFFBE_7212, 0.65),
+                    CSSStop(0x1012_1710, 0.7), CSSStop(0xFFBE_7218, 0.78), CSSStop(nil, 0.86),
+                ])
                 context.fillDots(rect, every: 12, radius: 0.8, rgba: 0xFFFF_FF13)
             } else {
                 context.fillLinear(rect, angle: 180, [CSSStop(0xF6F4_EFFF, 0), CSSStop(0xFBFA_F6FF, 0.5), CSSStop(0xF0EE_E9FF, 1)])
                 context.fillFarthestCorner(rect, at: UnitPoint(x: 0.05, y: 0.75), [CSSStop(0xB9C8_CB40, 0), CSSStop(nil, 0.55)])
-                context.fillFarthestCorner(rect, at: UnitPoint(x: 0.96, y: 0.05), beam
-                    ? [CSSStop(0xF7D1_9D75, 0), CSSStop(nil, 0.6)] : [CSSStop(0xFFCC_86A8, 0), CSSStop(nil, 0.62)])
-                if beam {
-                    context.fillLinear(rect, angle: 122, [
-                        CSSStop(nil, 0.5), CSSStop(0x8D79_6813, 0.57), CSSStop(0xFFF5_DC9C, 0.65),
-                        CSSStop(0x8976_6610, 0.7), CSSStop(0xFFF4_D9BA, 0.78), CSSStop(nil, 0.86),
-                    ])
-                }
+                context.fillFarthestCorner(rect, at: UnitPoint(x: 0.96, y: 0.05), [CSSStop(0xF7D1_9D75, 0), CSSStop(nil, 0.6)])
+                context.fillLinear(rect, angle: 122, [
+                    CSSStop(nil, 0.5), CSSStop(0x8D79_6813, 0.57), CSSStop(0xFFF5_DC9C, 0.65),
+                    CSSStop(0x8976_6610, 0.7), CSSStop(0xFFF4_D9BA, 0.78), CSSStop(nil, 0.86),
+                ])
                 context.fillDots(rect, every: 12, radius: 0.8, rgba: 0x5032_0A14)
             }
         }
