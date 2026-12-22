@@ -75,6 +75,7 @@ public protocol GatewayService: AnyObject, Sendable {
     var status: ConnectionStatus { get }
     /// The gateway's default model, until a chat reports the one its turn used.
     var defaultModelName: String? { get }
+    var attachmentLimits: AttachmentLimits { get }
 
     func connect()
     /// Going to the background: close the socket, which iOS would otherwise let die unnoticed.
@@ -92,6 +93,10 @@ public protocol GatewayService: AnyObject, Sendable {
     func sessions() async throws -> [SessionSummary]
     func history(chatId: String) async throws -> HistoryPage
     func commands() async throws -> [SlashCommand]
+    /// The bytes of an attachment's `source`.
+    func media(_ source: String) async throws -> Data
+    /// Where a player can stream an attachment's `source`; nil if it names nothing to fetch.
+    func mediaURL(_ source: String) -> URL?
     /// Pins, renames and project names, shared with the WebUI.
     func sidebarState() async throws -> SidebarState
     /// Replaces the shared document; returns it as the gateway saved it.
@@ -106,7 +111,8 @@ public protocol GatewayService: AnyObject, Sendable {
     /// Returns once the gateway has subscribed this socket to the chat, so a history page read
     /// afterwards misses nothing the socket does not deliver.
     func attach(chatId: String) async throws
-    func send(_ text: String, chatId: String, turnId: String) async throws
+    /// Uploads `files` first. If the connection drops meanwhile it throws, and the gateway got nothing.
+    func send(_ text: String, files: [OutgoingFile], chatId: String, turnId: String) async throws
     /// Throws if the gateway refuses or keeps the chat, e.g. because automations run in it.
     func deleteChat(_ session: SessionSummary) async throws
 }

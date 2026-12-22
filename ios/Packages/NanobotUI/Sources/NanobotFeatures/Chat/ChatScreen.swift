@@ -95,6 +95,9 @@ struct ChatScreen: View {
                 Composer(store: store, isConnected: workspace.isConnected)
             }
         }
+        // For the bar too, which shows the files the next message will carry.
+        .environment(\.media, workspace.media)
+        .environment(\.isConnected, workspace.isConnected)
         .navigationTitle(workspace.sessions.title(for: store.chatId))
         .navigationSubtitle(workspace.modelName(for: store.chatId) ?? "")
         .navigationBarTitleDisplayMode(.inline)
@@ -146,7 +149,9 @@ struct ChatScreen: View {
                 EmptyChat { prompt in store.draft = prompt }
             }
             ForEach(rows) { row in
-                TranscriptRowView(row: row, isLive: store.transcript.isWorking && row.id == rows.last?.id)
+                TranscriptRowView(
+                    row: row, isLive: store.transcript.isWorking && row.id == rows.last?.id,
+                    isUploading: store.isUploading(turnId: row.turnId))
                     .id(row.id)
             }
             if store.transcript.isWorking && !store.transcript.isStreamingAnswer {
@@ -199,9 +204,13 @@ struct ChatScreen: View {
 
     private var transcriptText: String {
         store.transcript.visibleRows.compactMap { row in
-            switch row.content {
-            case .user(let text): "You: \(text)"
-            case .assistant(let text): "nanobot: \(text)"
+            let files = row.attachments.map { "[\($0.name.isEmpty ? $0.kind.rawValue : $0.name)]" }
+            func line(_ speaker: String, _ text: String) -> String {
+                "\(speaker): " + ([text] + files).filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+            return switch row.content {
+            case .user(let text): line("You", text)
+            case .assistant(let text): line("nanobot", text)
             default: nil
             }
         }
