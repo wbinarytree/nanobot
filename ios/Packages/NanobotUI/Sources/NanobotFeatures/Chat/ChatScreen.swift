@@ -63,6 +63,12 @@ struct ChatScreen: View {
                 position.scrollTo(edge: .bottom)
             }
         }
+        .onChange(of: store.sentCount) {
+            // A prompt sent from further back would land out of sight.
+            guard !isNearBottom else { return }
+            roomBelow = 0
+            withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+        }
         .sceneLens(.reading)
         // Floats over the transcript, just above the bar. Inside the bar it would make the bar taller
         // as it came and went, shifting the transcript and hiding the end it points to.
