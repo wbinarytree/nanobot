@@ -57,7 +57,7 @@ private func frame(_ envelope: OutboundEnvelope) throws -> [String: Any] {
             """)
         #expect(end == .turnEnd(TurnEnd(
             chatId: "c", turnId: "t", outcome: "failed", failureKind: "model", failureErrorKind: "unknown",
-            latencyMs: 1816)))
+            latencyMs: 1816, usage: TurnUsage())))
     }
 
     /// Shapes from a live gateway trace: every turn event carries its place in the turn.
