@@ -204,6 +204,12 @@ public final class ChatStore {
         }
     }
 
+    /// The topic is being deleted, or its gateway signed out of. What hasn't gone out stays here: the
+    /// gateway would start the topic again for it.
+    func stopSending() {
+        withdraw(outbox, nil)
+    }
+
     /// Returns once nothing is left to send.
     func finishSending() async {
         while let sender { await sender.value }
@@ -329,7 +335,7 @@ public final class ChatStore {
     }
 
     /// Takes back messages the gateway never got and returns them to the composer, ahead of what's there now.
-    private func withdraw(_ prompts: [Prompt], _ reason: String) {
+    private func withdraw(_ prompts: [Prompt], _ reason: String?) {
         let turnIds = Set(prompts.map(\.turnId))
         // Settled ones stay where they are.
         let prompts = unconfirmed.filter { turnIds.contains($0.turnId) }
@@ -343,7 +349,7 @@ public final class ChatStore {
         change { for turnId in turnIds { $0.discardLocalUser(turnId: turnId) } }
         draft = (prompts.map(\.text) + [draft]).filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = prompts.flatMap(\.attachments) + attachments
-        report(ToastMessage(reason))
+        if let reason { report(ToastMessage(reason)) }
         sendNext()
     }
 

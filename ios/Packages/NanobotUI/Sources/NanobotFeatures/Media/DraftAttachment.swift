@@ -119,14 +119,54 @@ enum FilePreparer {
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil), let type = CGImageSourceGetType(source) as String? {
             let mimeType = images[type]
             // A GIF would lose its animation, so one that's too large is refused instead.
-            if type == UTType.gif.identifier { return try copy(as: "image/gif") }
+            if type == UTType.gif.identifier {
+                return try origin == .photos && hasPlace(source)
+                    ? rewrite(source, as: "image/gif", name: name, limits: limits, in: folder) : copy(as: "image/gif")
+            }
             // A photo goes smaller and without where it was taken; a screenshot keeps its sharp text.
             let isPhoto = origin == .photos && type == UTType.jpeg.identifier
-            if let mimeType, size <= limits.fileBytes, !isPhoto { return try copy(as: mimeType) }
+            if let mimeType, size <= limits.fileBytes, !isPhoto {
+                guard origin == .photos, hasPlace(source) else { return try copy(as: mimeType) }
+                if type == UTType.png.identifier { return try rewrite(source, as: mimeType, name: name, limits: limits, in: folder) }
+            }
             return try shrink(source, name: name, limits: limits, in: folder)
         }
         if let type = UTType(filenameExtension: ext), type.conforms(to: .text) { return try copy(as: "text/plain") }
         throw PreparationError.unsupported(name)
+    }
+
+    /// Whether an image says where it was taken, in any of the ways a file can.
+    private static func hasPlace(_ source: CGImageSource) -> Bool {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        if properties?[kCGImagePropertyGPSDictionary] != nil { return true }
+        guard let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) else { return false }
+        return CGImageMetadataCopyTagWithPath(metadata, nil, "exif:GPSLatitude" as CFString) != nil
+    }
+
+    /// The same pixels and animation without the metadata, for the formats that lose nothing by it.
+    private static func rewrite(
+        _ source: CGImageSource, as mimeType: String, name: String, limits: AttachmentLimits, in folder: URL
+    ) throws -> OutgoingFile {
+        let url = folder.appending(path: name)
+        let count = CGImageSourceGetCount(source)
+        guard let type = CGImageSourceGetType(source),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, type, count, nil) else {
+            throw PreparationError.unreadable(name)
+        }
+        func animation(_ properties: CFDictionary?) -> CFDictionary? {
+            (properties as? [CFString: Any])?[kCGImagePropertyGIFDictionary].map { [kCGImagePropertyGIFDictionary: $0] as CFDictionary }
+        }
+        if let loops = animation(CGImageSourceCopyProperties(source, nil)) { CGImageDestinationSetProperties(destination, loops) }
+        for index in 0..<count {
+            guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { throw PreparationError.unreadable(name) }
+            CGImageDestinationAddImage(destination, image, animation(CGImageSourceCopyPropertiesAtIndex(source, index, nil)))
+        }
+        guard CGImageDestinationFinalize(destination), let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            throw PreparationError.unreadable(name)
+        }
+        let file = OutgoingFile(name: name, mimeType: mimeType, url: url, size: size)
+        if let problem = limits.problem(with: [file]) { throw PreparationError.tooLarge(problem) }
+        return file
     }
 
     /// Only the pixels are written, so the location and the rest of the metadata stay behind.
@@ -141,7 +181,9 @@ enum FilePreparer {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw PreparationError.unreadable(name)
         }
-        let isClear = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        // By what the file says: iPhones decode every HEIC photo into a bitmap that could be clear.
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let isClear = properties?[kCGImagePropertyHasAlpha] as? Bool ?? false
         // JPEG paints clear parts, so it's only the fallback for an image that has them.
         let types: [(UTType, String, String)] = (isClear ? [(.png, "png", "image/png")] : []) + [(.jpeg, "jpg", "image/jpeg")]
         var problem: String?

@@ -79,9 +79,11 @@ public final class Workspace {
 
     public func delete(_ session: SessionSummary) async {
         if selection == session.chatId { selection = nil }
-        chats[session.chatId] = nil
+        chats[session.chatId]?.stopSending()
         do {
             try await sessions.delete(session)
+            // Only now: a topic the gateway keeps still has its draft.
+            chats[session.chatId] = nil
         } catch {
             toast = ToastMessage("Couldn't delete the topic. \(error.localizedDescription)")
         }
@@ -139,6 +141,7 @@ public final class Workspace {
     func close() {
         for task in tasks { task.cancel() }
         tasks = []
+        for chat in chats.values { chat.stopSending() }
         media.clear()
         gateway.disconnect()
     }

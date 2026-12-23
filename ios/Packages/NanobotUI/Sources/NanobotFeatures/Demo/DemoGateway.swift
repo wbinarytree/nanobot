@@ -127,6 +127,12 @@ public final class DemoGateway: GatewayService {
         return try Data(contentsOf: url)
     }
 
+    public func download(_ source: String) async throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try await media(source).write(to: file)
+        return file
+    }
+
     private static func resource(_ source: String) -> String {
         String(source.dropFirst("/api/media/demo/".count).prefix { $0 != "#" })
     }

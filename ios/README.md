@@ -52,7 +52,7 @@ Photos, videos and files show in the topic for both sides of the conversation, w
 - iOS's image decoder can't read SVG, so WebKit draws it as an `<img>`, which runs no script and loads nothing else.
 - iOS can't play WebM or MKV, so those show as files.
 
-**+** in the composer adds photos from the library or the camera, and files. The gateway decides what a message can carry (four files of up to 6 MB each plus one video of up to 20 MB, by default) and the app checks before sending. Photos go out as JPEGs of at most 2048 pixels a side, without their location; screenshots and anything from the Files app keep their bytes if the gateway takes their type and size. Some behaviour follows from how the gateway takes uploads:
+**+** in the composer adds photos from the library or the camera, and files. The gateway decides what a message can carry (four files of up to 6 MB each plus one video of up to 20 MB, by default) and the app checks before sending. Photos go out as JPEGs of at most 2048 pixels a side, and nothing from the photo library says where it was taken; screenshots and anything from the Files app keep their bytes if the gateway takes their type and size. Some behaviour follows from how the gateway takes uploads:
 
 - An upload belongs to the socket it was made for and is dropped with it. If the connection drops first, the message, its files and any messages queued behind it go back to the composer.
 - Messages go out one at a time, so text sent right after a photo can't overtake its upload.

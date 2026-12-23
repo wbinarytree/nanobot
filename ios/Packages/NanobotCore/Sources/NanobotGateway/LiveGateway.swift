@@ -52,8 +52,6 @@ public final class LiveGateway: GatewayService {
         socket.disconnect()
         failPending(GatewayError.notConnected)
         api.forgetMedia()
-        // Earlier versions left the topic list here.
-        URLCache.shared.removeAllCachedResponses()
     }
 
     public func statusUpdates() -> AsyncStream<ConnectionStatus> { statuses.subscribe(initial: status) }
@@ -63,6 +61,7 @@ public final class LiveGateway: GatewayService {
     public func history(chatId: String) async throws -> HistoryPage { try await api.history(chatId: chatId) }
     public func commands() async throws -> [SlashCommand] { try await api.commands() }
     public func media(_ source: String) async throws -> Data { try await api.media(source) }
+    public func download(_ source: String) async throws -> URL { try await api.download(source) }
     public func mediaURL(_ source: String) -> URL? { GatewayAPI.mediaURL(source, on: api.endpoint) }
     public func sidebarState() async throws -> SidebarState { try await api.sidebarState() }
     public func automationCounts() async throws -> [String: Int] { try await api.automationCounts() }
@@ -118,6 +117,8 @@ public final class LiveGateway: GatewayService {
     public func send(_ text: String, files: [OutgoingFile], chatId: String, turnId: String) async throws {
         let locale = Locale.preferredLanguages.first ?? "en"
         let media = try await uploaded(files)
+        // Taken back while it uploaded, for instance because its topic was deleted.
+        try Task.checkCancellation()
         try await socket.send(.message(chatId: chatId, content: text, turnId: turnId, locale: locale, media: media))
     }
 
