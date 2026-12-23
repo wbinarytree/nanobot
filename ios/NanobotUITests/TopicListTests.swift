@@ -48,6 +48,19 @@ final class TopicListTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Morning briefing"].waitForExistence(timeout: 3), "restored to the list")
     }
 
+    /// On a phone iOS cancels the tasks of every topic's screen but the first, while it's coming in.
+    @MainActor
+    func testTopicsOpenOneAfterAnother() {
+        for (title, text) in [("Morning briefing", "Good morning."), ("Speed up the WebUI test suite", "Most of what"),
+                              ("Flaky websocket reconnect test", "The websocket reconnect test")] {
+            app.staticTexts[title].firstMatch.tap()
+            let shown = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssertTrue(shown.waitForExistence(timeout: 5), "\(title) opens")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(app.staticTexts["Morning briefing"].firstMatch.waitForExistence(timeout: 5))
+        }
+    }
+
     @MainActor
     func testRenameShowsTheNewTitle() {
         app.buttons["Topic actions for SQLite or DuckDB for gateway logs?"].tap()

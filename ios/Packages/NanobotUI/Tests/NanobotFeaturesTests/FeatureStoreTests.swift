@@ -57,6 +57,8 @@ final class FakeGateway: GatewayService {
         let page = history[chatId] ?? HistoryPage(events: [])
         duringHistory?()
         if holdsHistory { await withCheckedContinuation { heldHistory.append($0) } }
+        // As a request does when the task that made it is cancelled.
+        try Task.checkCancellation()
         return page
     }
 
@@ -140,6 +142,22 @@ private func settle() async {
         await settle()
         #expect(chat.transcript.visibleRows.last?.content == .assistant("more"))
         #expect(chat.workingSince != nil)
+    }
+
+    /// iOS cancels a screen's tasks while it's still coming in, when one topic replaces another.
+    @Test func openingGoesOnWhenItsScreenCancelsIt() async {
+        let gateway = FakeGateway()
+        gateway.history["a"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "a", text: "hi", turnId: "t"))])
+        gateway.holdsHistory = true
+        let workspace = Workspace(gateway: gateway)
+        let chat = workspace.chat(for: "a")
+        let screen = Task { await chat.open() }
+        await settle()
+        screen.cancel()
+        gateway.releaseHistory(newestFirst: false)
+        await screen.value
+        #expect(chat.phase == .ready)
+        #expect(chat.transcript.rows.count == 1)
     }
 
     @Test func showsPromptAtOnceAndRestoresItWhenSendingFails() async {

@@ -59,12 +59,13 @@ public final class ChatStore {
 
     public var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// Opening twice is harmless: views call this from `.task`.
+    /// Opening twice is harmless: views call this from `.task`. The load doesn't end with theirs: when a
+    /// topic replaces another on a phone, iOS cancels the tasks of a screen that is still coming in.
     public func open() async {
         guard !hasOpened || isStale else { return }
         hasOpened = true
         isStale = false
-        await load()
+        await Task { await load() }.value
     }
 
     public func reload() async { await load() }
