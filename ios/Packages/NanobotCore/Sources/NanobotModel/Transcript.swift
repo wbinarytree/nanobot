@@ -43,6 +43,14 @@ public struct TranscriptRow: Sendable, Equatable, Identifiable {
     /// Files sent with a message, by the user or the agent.
     public var attachments: [MediaAttachment]
     public var turnId: String?
+    /// What started the row, the same live and in every page that holds it.
+    var origin: Origin?
+
+    enum Origin: Hashable, Sendable {
+        case prompt(turnId: String)
+        case event(TurnPosition)
+        case compaction(String)
+    }
 
     public init(id: Int, content: Content, attachments: [MediaAttachment] = [], turnId: String? = nil) {
         self.id = id
@@ -74,6 +82,12 @@ public struct Transcript: Sendable, Equatable {
     /// id however much is added on either side.
     private var nextId = 0
     private var firstId = 0
+    /// Ids of rows this transcript took the place of, for when the same rows come back.
+    private var spareIds = SpareIds()
+    /// What the event being applied starts, if it starts a row.
+    private var origin: TranscriptRow.Origin?
+    /// Something is missing right above this row: what the socket missed while it was down.
+    private var gap: Int?
     private var stream: Segment?
     private var lastAnswer: Segment?
     private var reasoning: Segment?
@@ -87,6 +101,41 @@ public struct Transcript: Sendable, Equatable {
         var startSeq: Int?
         /// The socket dropped while this stream was open, so chunks sent meanwhile are lost.
         var hasGap = false
+    }
+
+    private struct SpareIds: Sendable {
+        private var byOrigin: [TranscriptRow.Origin: Int] = [:]
+        /// In order, for rows whose events carry no position: the nth of a role is the same row.
+        private var byRole: [Slot: [Int]] = [:]
+        private var taken: Set<Int> = []
+
+        /// Rows without text or files aren't shown, so they never stand for one that is.
+        private struct Slot: Hashable, Sendable {
+            var role: TranscriptRow.Role
+            var isVisible: Bool
+
+            init(_ row: TranscriptRow) { (role, isVisible) = (row.role, Transcript.isVisible(row)) }
+        }
+
+        init(_ rows: ArraySlice<TranscriptRow> = []) {
+            for row in rows {
+                if let origin = row.origin { byOrigin[origin] = row.id }
+                byRole[Slot(row), default: []].append(row.id)
+            }
+        }
+
+        /// The id of the row that began with the same event.
+        mutating func take(sameAs row: TranscriptRow) -> Int? {
+            guard let origin = row.origin, let id = byOrigin[origin], taken.insert(id).inserted else { return nil }
+            return id
+        }
+
+        /// The id of the next row that can only be this one.
+        mutating func take(like row: TranscriptRow) -> Int? {
+            guard let id = byRole[Slot(row)]?.first(where: { !taken.contains($0) }) else { return nil }
+            taken.insert(id)
+            return id
+        }
     }
 
     private enum Phase: Sendable { case answer, reasoning }
@@ -169,7 +218,7 @@ public struct Transcript: Sendable, Equatable {
 
     public var hasVisibleRows: Bool { rows.contains(where: Self.isVisible) }
 
-    private static func isVisible(_ row: TranscriptRow) -> Bool {
+    fileprivate static func isVisible(_ row: TranscriptRow) -> Bool {
         if case .assistant(let text) = row.content { !isBlank(text) || !row.attachments.isEmpty } else { true }
     }
 
@@ -182,6 +231,12 @@ public struct Transcript: Sendable, Equatable {
     /// Whether the history page this transcript was built from already holds `event`.
     public func represents(_ event: InboundEvent) -> Bool {
         saved.covers(event)
+    }
+
+    /// Whether the history page goes on past `event` in the same turn.
+    public func goesPast(_ event: InboundEvent) -> Bool {
+        guard let position = event.position else { return false }
+        return saved.positions.contains { $0.turnId == position.turnId && $0.turnSeq > position.turnSeq }
     }
 
     /// Whether a prompt with this turn is shown, saved or still local.
@@ -208,35 +263,32 @@ public struct Transcript: Sendable, Equatable {
     }
 
     /// Takes the place of `shown`, which was built from an older page. Rows both hold keep their ids.
-    /// With `keepingEarlier`, rows from before this page stay above it, if the two have a turn in
-    /// common; otherwise nothing says how much is missing between them. Returns whether any stayed.
+    ///
+    /// With `keepingEarlier`, the rows from before this page stay above it, but only if its first row is
+    /// among those shown: sharing some later row, or just a turn, can leave messages missing in between
+    /// that nothing would ever load. Call it before adding anything to the page. Returns whether any stayed.
     public mutating func replace(_ shown: Transcript, keepingEarlier: Bool) -> Bool {
-        var starts: [String: Int] = [:]
-        for (index, row) in shown.rows.enumerated() {
-            if let turnId = row.turnId, starts[turnId] == nil { starts[turnId] = index }
+        var start: Int?
+        if keepingEarlier, let first = rows.firstIndex(where: { $0.origin != nil }),
+           var index = shown.rows.firstIndex(where: { $0.origin == rows[first].origin }), index < shown.gap ?? .max {
+            // Nothing names a few notices; the ones right before it are in this page too.
+            for _ in 0..<first where index > 0 && shown.rows[index - 1].origin == nil { index -= 1 }
+            start = index
         }
-        // Where this page takes over from `shown`.
-        var start = shown.rows.count
-        if let first = rows.firstIndex(where: { $0.turnId.map { starts[$0] != nil } ?? false }), let turnId = rows[first].turnId {
-            start = starts[turnId] ?? start
-            // Notices belong to no turn; the ones right before it are in this page too.
-            for _ in 0..<first where start > 0 && shown.rows[start - 1].turnId == nil { start -= 1 }
-        }
-        var known: [TranscriptRow.Role: [Int]] = [:]
-        for row in shown.rows[start...].reversed() where Self.isVisible(row) { known[row.role, default: []].append(row.id) }
         nextId = shown.nextId
         firstId = shown.firstId
-        for index in rows.indices {
-            if let id = known[rows[index].role]?.popLast() {
-                rows[index].id = id
-            } else {
-                rows[index].id = nextId
-                nextId += 1
-            }
-        }
-        guard keepingEarlier, start > 0, start < shown.rows.count else { return false }
+        spareIds = SpareIds(shown.rows[(start ?? 0)...])
+        // Exact matches first, so that no other row takes their ids.
+        let exact = rows.map { spareIds.take(sameAs: $0) }
+        for index in rows.indices { rows[index].id = exact[index] ?? spareIds.take(like: rows[index]) ?? newId() }
+        guard let start, start > 0 else { return false }
         insertAbove(Array(shown.rows[..<start]))
         return true
+    }
+
+    private mutating func newId() -> Int {
+        defer { nextId += 1 }
+        return nextId
     }
 
     private mutating func insertAbove(_ earlier: [TranscriptRow]) {
@@ -244,6 +296,12 @@ public struct Transcript: Sendable, Equatable {
         stream?.row += earlier.count
         lastAnswer?.row += earlier.count
         reasoning?.row += earlier.count
+        if let gap { self.gap = gap + earlier.count }
+    }
+
+    /// The socket dropped: whatever comes next, something may be missing before it until a page covers it.
+    public mutating func noteDrop() {
+        if gap == nil { gap = rows.count }
     }
 
     /// The socket dropped while streams were open: no page holds their chunks and the ones sent
@@ -256,6 +314,7 @@ public struct Transcript: Sendable, Equatable {
     /// Show a sent prompt immediately; the gateway confirms it with `message_accepted`.
     public mutating func appendLocalUser(_ text: String, attachments: [MediaAttachment] = [], turnId: String) {
         closeTurnSegments()
+        origin = .prompt(turnId: turnId)
         append(.user(text), attachments: attachments, turnId: turnId)
     }
 
@@ -269,6 +328,7 @@ public struct Transcript: Sendable, Equatable {
 
     public mutating func apply(_ event: InboundEvent) {
         trackOpenChunks(event)
+        origin = Self.origin(of: event)
         switch event {
         case .messageAccepted(let accepted):
             if accepted.runsTurn { isWorking = true }
@@ -305,7 +365,7 @@ public struct Transcript: Sendable, Equatable {
             applyMessage(message)
         case .fileEdit(let batch):
             guard !batch.edits.isEmpty else { return }
-            if let last = rows.indices.last, case .fileEdits(let previous) = rows[last].content {
+            if let last = rows.indices.last, rows[last].turnId == batch.turnId, case .fileEdits(let previous) = rows[last].content {
                 rows[last].content = .fileEdits(Self.merge(previous, batch.edits))
             } else {
                 append(.fileEdits(batch.edits), turnId: batch.turnId)
@@ -331,6 +391,19 @@ public struct Transcript: Sendable, Equatable {
         }
     }
 
+    private static func origin(of event: InboundEvent) -> TranscriptRow.Origin? {
+        switch event {
+        case .userMessage(let message): message.turnId.map { .prompt(turnId: $0) }
+        case .contextCompaction(_, let id, _): .compaction(id)
+        // A saved end stands for its chunks, and the row began with the first of them.
+        case .streamEnd(let end), .reasoningEnd(let end):
+            end.turnId.flatMap { turnId in
+                (end.textFromSeq ?? end.turnSeq).map { .event(TurnPosition(turnId: turnId, turnSeq: $0)) }
+            }
+        default: event.position.map { .event($0) }
+        }
+    }
+
     private mutating func trackOpenChunks(_ event: InboundEvent) {
         switch event {
         case .delta, .reasoningDelta:
@@ -353,7 +426,7 @@ public struct Transcript: Sendable, Equatable {
             if let text = end.text {
                 rows[current.row].content = .assistant(text)
             } else if Self.missedStart(of: current, before: end) {
-                missedText = true
+                missText(in: current.row)
             }
             lastAnswer = current
         } else if let text = end.text, !text.isEmpty {
@@ -361,7 +434,7 @@ public struct Transcript: Sendable, Equatable {
             let row = append(.assistant(text), turnId: end.turnId)
             lastAnswer = Segment(row: row, turnId: end.turnId, streamId: end.streamId)
         } else if end.textFromSeq != nil {
-            missedText = true
+            missText(in: nil)
         }
         if end.resuming != true || end.mergeNext != true { stream = nil }
     }
@@ -372,14 +445,22 @@ public struct Transcript: Sendable, Equatable {
             if let text {
                 rows[current.row].content = .reasoning(text, isStreaming: false)
             } else if Self.missedStart(of: current, before: end) {
-                missedText = true
+                missText(in: current.row)
             }
         } else if let text {
             append(.reasoning(text, isStreaming: false), turnId: end.turnId)
         } else if end.textFromSeq != nil {
-            missedText = true
+            missText(in: nil)
         }
         closeReasoning()
+    }
+
+    /// A row lacks its beginning, or is missing altogether. Only a page that covers it makes it whole, so
+    /// none that starts further down may join these rows.
+    private mutating func missText(in row: Int?) {
+        missedText = true
+        let end = row.map { $0 + 1 } ?? rows.count
+        gap = min(gap ?? end, end)
     }
 
     private static func missedStart(of segment: Segment, before end: StreamEnd) -> Bool {
@@ -430,7 +511,8 @@ public struct Transcript: Sendable, Equatable {
 
     private mutating func appendActivity(_ message: AgentMessage) {
         let row: Int
-        if let last = rows.indices.last, case .activity = rows[last].content, stream == nil {
+        // One turn's calls never join another's: a page can start between them.
+        if let last = rows.indices.last, rows[last].turnId == message.turnId, case .activity = rows[last].content, stream == nil {
             row = last
         } else {
             row = append(.activity(calls: [], notes: []), turnId: message.turnId)
@@ -498,8 +580,12 @@ public struct Transcript: Sendable, Equatable {
     private mutating func append(
         _ content: TranscriptRow.Content, attachments: [MediaAttachment] = [], turnId: String?
     ) -> Int {
-        rows.append(TranscriptRow(id: nextId, content: content, attachments: attachments, turnId: turnId))
-        nextId += 1
+        var row = TranscriptRow(id: 0, content: content, attachments: attachments, turnId: turnId)
+        row.origin = origin
+        // An event can start more than one row; only the first is named after it.
+        origin = nil
+        row.id = spareIds.take(sameAs: row) ?? spareIds.take(like: row) ?? newId()
+        rows.append(row)
         return rows.count - 1
     }
 

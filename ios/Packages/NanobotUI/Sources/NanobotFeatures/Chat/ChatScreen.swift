@@ -10,6 +10,8 @@ struct ChatScreen: View {
     @State private var isNearBottom = true
     @State private var confirmsDelete = false
     @State private var shared: SharedTranscript?
+    /// Loading the rest of a long topic to share it.
+    @State private var isGathering = false
     @State private var keepsTop = false
     @State private var releaseTop: Task<Void, Never>?
     /// Room below the transcript's end. A scroll view can't show past its end, so a row that closes
@@ -57,13 +59,18 @@ struct ChatScreen: View {
         .onScrollGeometryChange(for: EdgeInsets.self) { $0.contentInsets } action: { _, _ in
             // The bars and the keyboard can settle after the end is first shown, and a topic opened
             // again picks its end before its bars are in: until the reader scrolls, show the end.
-            if !position.isPositionedByUser {
+            if !position.isPositionedByUser, !scroll.wentToTop {
                 roomBelow = 0
                 position.scrollTo(edge: .bottom)
             }
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
             scroll.geometry = new
+            if place.isGoingToTop {
+                scroll.wentToTop = true
+            } else if new.contentSize.height - roomBelow - shownTo(new) < 40 {
+                scroll.wentToTop = false
+            }
             fitRoom(old: old, new: new)
         }
         .onScrollPhaseChange { _, phase in place.phase = phase }
@@ -72,11 +79,14 @@ struct ChatScreen: View {
         } action: { _, isNear in
             isNearTop = isNear
         }
-        .task(id: isNearTop && store.earlier == .available) {
-            guard isNearTop, store.earlier == .available else { return }
-            // Rows that just arrived have yet to be laid out, and may already be enough.
-            try? await Task.sleep(for: .milliseconds(100))
-            if !Task.isCancelled { loadEarlier() }
+        // Not `.task(id:)`: once iOS has cancelled a screen's tasks on its way in, it starts no new ones.
+        .onChange(of: isNearTop && store.earlier == .available, initial: true) { _, isWanted in
+            guard isWanted else { return }
+            Task {
+                // Rows that just arrived have yet to be laid out, and may already be enough.
+                try? await Task.sleep(for: .milliseconds(100))
+                if isNearTop, store.earlier == .available { loadEarlier() }
+            }
         }
         .onChange(of: store.sentCount) {
             // A prompt sent from further back would land out of sight.
@@ -124,13 +134,16 @@ struct ChatScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Menu("More", systemImage: "ellipsis") {
+                Menu {
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.reload() } }
                     if session != nil {
                         Button("Share Transcript", systemImage: "square.and.arrow.up") { Task { await share() } }
+                            .disabled(isGathering)
                         Divider()
                         Button("Delete Topic", systemImage: "trash", role: .destructive) { confirmsDelete = true }
                     }
+                } label: {
+                    Label("More", systemImage: "ellipsis").symbolEffect(.variableColor.iterative, isActive: isGathering)
                 }
             }
         }
@@ -177,6 +190,9 @@ struct ChatScreen: View {
 
     /// Put together only now, and from the start of the topic, however much of it is loaded.
     private func share() async {
+        guard !isGathering else { return }
+        isGathering = true
+        defer { isGathering = false }
         do {
             shared = SharedTranscript(title: workspace.sessions.title(for: store.chatId), text: try await store.text())
         } catch {
@@ -217,14 +233,19 @@ struct ChatScreen: View {
         }
     }
 
+    /// How far down the content shows. The container is the part between the bars, which starts at the
+    /// offset plus the top inset.
+    private func shownTo(_ geometry: ScrollGeometry) -> CGFloat {
+        geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height
+    }
+
     /// Keeps only the room below the end that's on screen, so the reader never scrolls into it, and
     /// none at all once the transcript fits without it. Output that outgrows the room is followed,
     /// as at any end.
     private func fitRoom(old: ScrollGeometry, new: ScrollGeometry) {
         guard roomBelow > 0, !keepsTop else { return }
         let end = new.contentSize.height - roomBelow
-        // The container is the part between the bars, which starts at the offset plus the top inset.
-        let shownTo = new.contentOffset.y + new.contentInsets.top + new.containerSize.height
+        let shownTo = shownTo(new)
         if scroll.followsOutput {
             if abs(new.contentOffset.y - old.contentOffset.y) > 0.5 {
                 scroll.followsOutput = false
@@ -281,20 +302,22 @@ private struct TranscriptRows: View {
 }
 
 /// Above the first row while the topic goes on further back. Its height stays the same, so nothing
-/// below it moves when a page fails to arrive.
+/// below it moves when a page fails to arrive, unless the text is so large that it needs more.
 private struct EarlierMessages: View {
     let hasFailed: Bool
     let retry: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Group {
             if hasFailed {
-                HStack(spacing: 12) {
-                    Text("Couldn't load earlier messages").foregroundStyle(.secondary)
+                let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Text("Couldn't load earlier messages").foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Button("Try Again", action: retry).buttonStyle(.glass)
                 }
                 .font(.subheadline)
-                .lineLimit(1)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 .minimumScaleFactor(0.7)
             } else {
                 ProgressView().accessibilityLabel("Loading earlier messages")
@@ -302,7 +325,7 @@ private struct EarlierMessages: View {
         }
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity)
-        .frame(height: 52)
+        .frame(minHeight: 52)
     }
 }
 
@@ -350,6 +373,9 @@ private struct SharedTranscriptSheet: UIViewControllerRepresentable {
 /// What the chat screen keeps of its scroll view between updates, without redrawing for it.
 @MainActor private final class ScrollMemo {
     var geometry: ScrollGeometry?
+    /// The reader tapped the status bar, and hasn't been back to the end since. SwiftUI doesn't count that
+    /// as scrolling.
+    var wentToTop = false
     /// New output arrived while the reader was at the end, with room below it.
     var followsOutput = false
 }

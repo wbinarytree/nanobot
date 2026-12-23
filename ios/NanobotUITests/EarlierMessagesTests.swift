@@ -3,9 +3,9 @@ import XCTest
 /// Reading back through a topic many pages long, against the demo gateway. Its prompts are numbered.
 final class EarlierMessagesTests: XCTestCase {
     private var app: XCUIApplication!
-    private var composer: XCUIElement { app.descendants(matching: .any)["composer"] }
+    @MainActor private var composer: XCUIElement { app.descendants(matching: .any)["composer"] }
     /// By name: the keyboard brings scroll views of its own.
-    private var list: XCUIElement { app.scrollViews["transcript"] }
+    @MainActor private var list: XCUIElement { app.scrollViews["transcript"] }
 
     @MainActor
     override func setUp() async throws {
@@ -44,6 +44,25 @@ final class EarlierMessagesTests: XCTestCase {
         XCTAssertTrue(app.buttons["Jump to latest"].waitForNonExistence(timeout: 5))
     }
 
+    /// A topic opened after another one loads, and reads back, like the first.
+    @MainActor
+    func testATopicOpenedAfterAnotherReadsBackToo() {
+        app = XCUIApplication()
+        app.launchEnvironment = ["NANOBOT_DEMO": "1"]
+        app.launchArguments = ["-nanobot.themeStyle", "default"]
+        app.launch()
+        for (title, text) in [("Morning briefing", "Good morning."), ("Speed up the WebUI test suite", "Most of what"), ("A question a day", "Day 48:")] {
+            let topic = app.staticTexts[title].firstMatch
+            XCTAssertTrue(topic.waitForExistence(timeout: 10))
+            topic.tap()
+            let shown = list.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+            XCTAssertTrue(shown.waitForExistence(timeout: 5), "\(title) opens")
+            if title != "A question a day" { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        }
+        for _ in 0..<12 where !day(36).exists { list.swipeDown(velocity: .fast) }
+        XCTAssertTrue(day(36).exists, "earlier pages arrive")
+    }
+
     /// Pages that arrive while the reader rests leave every line where it was, and so do a refresh
     /// that replaces the newest page and the keyboard.
     @MainActor
@@ -80,6 +99,23 @@ final class EarlierMessagesTests: XCTestCase {
         XCTAssertTrue(app.buttons["Stop"].exists, "still answering")
         assertHolds(for: 3, "while the answer streams and a page arrives")
         XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 15))
+    }
+
+    /// A tap on the status bar goes to the top of what's loaded, and the reader stays there: while the
+    /// page before arrives, and when the keyboard comes up.
+    @MainActor
+    func testGoingUpByTheStatusBarStaysThere() throws {
+        open()
+        // On the right: beside an iPhone's camera, and over the topic rather than the list on an iPad.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0)).withOffset(CGVector(dx: 0, dy: 20)).tap()
+        sleep(4)
+        let first = try XCTUnwrap(prompts().first)
+        XCTAssertLessThan(first.day, 42, "it went up")
+        XCTAssertEqual(first.day % 8, 1, "to the top of a page, not into the one that arrived meanwhile")
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertEqual(day(first.day).frame.minY, first.top, accuracy: 1.5)
     }
 
     @MainActor

@@ -38,7 +38,7 @@ Each layer is a module, and dependencies only point down the list:
 
 Sign in with the address you open the WebUI at and its password (`channels.websocket.tokenIssueSecret`). A bare host name such as `my-mac.tailnet.ts.net` means HTTPS, which suits `tailscale serve`; plain HTTP works only where App Transport Security allows it, such as loopback and local-network addresses. The app checks the password by bootstrapping once before saving it, and follows no redirect to another host with it; the password stays in the Keychain on this device only, and Sign out removes it.
 
-Every connection bootstraps fresh credentials from `/webui/bootstrap`: a single-use WebSocket token and a short-lived REST token. The app reconnects with capped backoff when the socket drops and immediately when it returns to the foreground. It then re-attaches the topic on screen and reloads its history, so events missed while suspended are not lost; other topics reload when they open again. A prompt the gateway never acknowledged goes back to the composer.
+Every connection bootstraps fresh credentials from `/webui/bootstrap`: a single-use WebSocket token and a short-lived REST token. The app reconnects with capped backoff when the socket drops and immediately when it returns to the foreground. It then re-attaches the topic on screen and reloads its history, so events missed while suspended are not lost, and tries again if that fails; other topics reload when they open again. A prompt the gateway never acknowledged goes back to the composer.
 
 ## Topics
 
@@ -49,7 +49,7 @@ While nanobot is working, sending a message adds it to the running conversation,
 A topic opens on its newest page of history. The app asks for the page before it while the reader still has about three screens left above, so scrolling up reads straight back to the first message. Three things here are easy to break:
 
 - **The reader's place.** SwiftUI keeps its place in a list that grows at the top only while the list is still, so `ReadingPlace` moves the underlying scroll view itself, in the same frame as the rows go in. Laying out a page can take longer than a frame, so a page that arrives mid-scroll waits for the list to rest, unless the reader has almost run out of rows.
-- **Row ids.** A row keeps its id through reloads and pages added above it. A newer page joins the rows already shown where the two share a turn. If they share none, the topic starts over from the newest page, as in the WebUI.
+- **Row ids.** A row keeps its id through reloads and pages added above it. A newer page joins the rows already shown only if its first row is one of them, matched by the gateway's `turn_id` and `turn_seq`. Anything looser, such as sharing a turn, can hide messages missing in between. Otherwise the topic starts over from the newest page, as in the WebUI.
 - **What a streamed word redraws.** Only `TranscriptRows` and `TranscriptChanges` read the transcript, which changes with every word. A view around it that reads the transcript too is redrawn as often, with every tool card on screen.
 
 Photos, videos and files show in the topic for both sides of the conversation, whether the message lists them or an answer's Markdown names them. Images open full screen, videos play in place, and other files open in Quick Look. The gateway signs the path of each file, so the app fetches them without sending any credentials; an image an answer links from the web is loaded from there, as in the WebUI. Files stay cached on the device until you sign out. Three cases are worth knowing:
