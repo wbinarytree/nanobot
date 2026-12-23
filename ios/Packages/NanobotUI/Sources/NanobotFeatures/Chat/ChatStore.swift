@@ -72,6 +72,9 @@ public final class ChatStore {
     @ObservationIgnored private var missedLive = false
     /// Unconfirmed when the socket dropped. Unless the next page shows them, they went down with it.
     @ObservationIgnored private var atRisk: Set<String> = []
+    /// Catch-ups that failed in a row, and how long to wait after the first.
+    @ObservationIgnored private var failedCatchUps = 0
+    @ObservationIgnored var catchUpDelay = Duration.seconds(2)
     /// Not subscribed on the current socket: the next `open()` reloads.
     @ObservationIgnored private var isStale = false
     /// Asks for the page before the first row shown; nil at the start of the topic.
@@ -305,6 +308,8 @@ public final class ChatStore {
         case .turnModelUpdated(_, let name):
             modelName = name
         case .historyInvalidated:
+            // What was buffered belongs to the history that's gone.
+            pending = []
             reloadSoon()
             return
         case .messageAccepted(let message) where unconfirmed.contains(where: { $0.turnId == message.turnId }):
@@ -349,6 +354,9 @@ public final class ChatStore {
 
     private func noteDrop() {
         missedLive = true
+        transcript.noteDrop()
+        // The next page holds what was saved of these, and by then the topic may have been edited.
+        if pending != nil { pending = [] }
         atRisk.formUnion(unconfirmed.map(\.turnId).filter { !accepted.contains($0) })
     }
 
@@ -368,8 +376,14 @@ public final class ChatStore {
             guard load == loads else { return }
             var loaded = await Self.project(page, activeTurnId: page.activeTurnId)
             guard load == loads else { return }
-            // Chunks already shown are older than anything buffered, and no page holds them.
-            for event in transcript.openChunks where !loaded.represents(event) { loaded.apply(event) }
+            // On the page alone: what's added to it below may be newer than messages it doesn't reach.
+            let keepsEarlier = loaded.replace(
+                transcript, keepingEarlier: page.generation == generation && !page.startsMidTurn)
+            // Chunks already shown are older than anything buffered, and no page holds them, unless their
+            // turn has ended meanwhile, or gone on to where a page that holds only its end begins.
+            for event in transcript.openChunks
+            where event.position?.turnId == page.activeTurnId && !loaded.represents(event)
+                && !(page.startsMidTurn && loaded.goesPast(event)) { loaded.apply(event) }
             if missedLive { loaded.markGap() }
             // Acknowledged before this page was asked for, so it shows them unless the gateway keeps
             // none of it, as for `/model`. The rest may be newer than the page and stay shown.
@@ -385,8 +399,7 @@ public final class ChatStore {
             for event in pending ?? [] where !loaded.represents(event) { loaded.apply(event) }
             pending = nil
             missedLive = false
-            let keepsEarlier = loaded.replace(
-                transcript, keepingEarlier: page.generation == generation && !page.startsMidTurn)
+            failedCatchUps = 0
             if !keepsEarlier {
                 earlierCursor = page.beforeCursor
                 hasEarlierPages = false
@@ -408,9 +421,27 @@ public final class ChatStore {
             }
             if transcript.rows.isEmpty {
                 phase = .failed(error.localizedDescription)
-            } else {
-                report(ToastMessage("Couldn't refresh this topic. \(error.localizedDescription)"))
+                return
             }
+            // One notice is enough for a catch-up that goes on trying.
+            if failedCatchUps == 0 { report(ToastMessage("Couldn't refresh this topic. \(error.localizedDescription)")) }
+            if needsCatchUp { catchUpLater() }
+        }
+    }
+
+    /// Something was missed while the socket was down, or an answer lacks its beginning.
+    private var needsCatchUp: Bool { missedLive || transcript.missedText }
+
+    /// Only a page can bring what was missed, so try again, less and less often.
+    private func catchUpLater() {
+        let load = loads
+        let delay = catchUpDelay * (1 << min(failedCatchUps, 5))
+        failedCatchUps += 1
+        Task {
+            try? await Task.sleep(for: delay)
+            // Another load took over, or a new socket will: each catches up by itself.
+            guard load == loads, needsCatchUp, !isStale, gateway.status == .connected else { return }
+            await self.load()
         }
     }
 

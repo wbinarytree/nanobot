@@ -17,10 +17,13 @@ import UIKit
 
     func mark(_ id: Int, with view: UIView) { markers.setObject(view, forKey: id as NSNumber) }
 
+    /// A tap on the status bar scrolls without a phase, all the way to the top.
+    var isGoingToTop: Bool { phase == .idle && scrollView?.isScrollAnimating == true }
+
     /// Laying out a page can cost a frame or two, which shows only while the list moves. So this waits
     /// for it to rest, or until the reader has less than a screen left above.
     func readyForMore() async {
-        while scrollView?.window != nil, phase == .animating || (phase != .idle && screensAbove > 1) {
+        while scrollView?.window != nil, phase == .animating || isGoingToTop || (phase != .idle && screensAbove > 1) {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -53,9 +56,10 @@ import UIKit
             } else if let below = before.keys.min(), let last = now.keys.max(), last < below {
                 offset += average * CGFloat(below - last)
             }
-            // The end stays at the bottom, also where the rows shown so far didn't fill the screen.
+            // The end stays at the bottom, also where the rows shown so far didn't fill the screen, and
+            // the first row at the top.
             let insets = scrollView.adjustedContentInset
-            offset = min(offset, max(scrollView.contentSize.height + insets.bottom - scrollView.bounds.height, -insets.top))
+            offset = min(max(offset, -insets.top), max(scrollView.contentSize.height + insets.bottom - scrollView.bounds.height, -insets.top))
             if abs(offset - scrollView.contentOffset.y) < 0.5 { break }
             scrollView.contentOffset.y = offset
         }
