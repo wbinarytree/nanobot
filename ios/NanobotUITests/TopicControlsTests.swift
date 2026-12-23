@@ -72,7 +72,7 @@ final class TopicControlsTests: XCTestCase {
         attach("running")
     }
 
-    /// Every button is a finger tall, and none of them overlap.
+    /// Every button is a finger tall, none of them overlap, and they keep clear of the screen's edge.
     @MainActor
     func testButtonsAreLargeEnoughToTap() {
         open("tests")
@@ -83,6 +83,8 @@ final class TopicControlsTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(frame.width, 39.5)
         }
         for (left, right) in zip(row, row.dropFirst()) { XCTAssertLessThanOrEqual(left.maxX, right.minX + 0.5) }
+        let edge = app.windows.firstMatch.frame.maxY
+        XCTAssertGreaterThanOrEqual(edge - row[0].maxY, 56, "well above the home indicator")
     }
 
     @MainActor
