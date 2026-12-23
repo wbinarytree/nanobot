@@ -21,8 +21,10 @@ private final class Shelf {
         return url
     }
 
-    /// An image of this size, with the place it was taken.
-    func image(_ name: String, _ type: UTType, _ width: CGFloat, _ height: CGFloat, clear: Bool = false) throws -> URL {
+    /// An image of this size, with the place it was taken unless told otherwise.
+    func image(
+        _ name: String, _ type: UTType, _ width: CGFloat, _ height: CGFloat, clear: Bool = false, hasPlace: Bool = true
+    ) throws -> URL {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = !clear
@@ -33,7 +35,8 @@ private final class Shelf {
         let url = folder.appending(path: name)
         let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
         let place = [kCGImagePropertyGPSLatitude: 22.25, kCGImagePropertyGPSLatitudeRef: "N"] as CFDictionary
-        CGImageDestinationAddImage(destination, try #require(image.cgImage), [kCGImagePropertyGPSDictionary: place] as CFDictionary)
+        CGImageDestinationAddImage(
+            destination, try #require(image.cgImage), hasPlace ? [kCGImagePropertyGPSDictionary: place] as CFDictionary : nil)
         #expect(CGImageDestinationFinalize(destination))
         return url
     }
@@ -73,12 +76,44 @@ private func properties(_ url: URL) throws -> [CFString: Any] {
     }
 
     @Test func aScreenshotAndAFileKeepTheirBytes() throws {
-        let screenshot = try shelf.image("IMG_2.PNG", .png, 1_206, 2_622)
+        let screenshot = try shelf.image("IMG_2.PNG", .png, 1_206, 2_622, hasPlace: false)
         #expect(try Data(contentsOf: prepare(screenshot, from: .photos).url) == Data(contentsOf: screenshot))
         let document = try shelf.image("scan.jpg", .jpeg, 3_000, 2_000)
         #expect(try Data(contentsOf: prepare(document).url) == Data(contentsOf: document))
         let heic = try shelf.image("scan.heic", .heic, 300, 200)
         #expect(try prepare(heic).mimeType == "image/jpeg", "the gateway takes no HEIC, whatever it came from")
+    }
+
+    @Test func noPhotoSaysWhereItWasTaken() throws {
+        for (name, type) in [("IMG_3.PNG", UTType.png), ("IMG_3.GIF", .gif)] {
+            let photo = try shelf.image(name, type, 60, 40)
+            #expect(try properties(photo)[kCGImagePropertyGPSDictionary] != nil)
+            let file = try prepare(photo, from: .photos)
+            #expect(try properties(file.url)[kCGImagePropertyGPSDictionary] == nil, "\(name)")
+            #expect(file.name == name)
+            #expect(try properties(file.url)[kCGImagePropertyPixelWidth] as? Int == 60)
+            #expect(try Data(contentsOf: prepare(photo).url) == Data(contentsOf: photo), "a document keeps its bytes")
+        }
+    }
+
+    @Test func aGIFWithoutItsPlaceStillMoves() throws {
+        let url = shelf.folder.appending(path: "wave.gif")
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, 3, nil))
+        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        for color in [UIColor.red, .green, .blue] {
+            let frame = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 8, height: 8)) }
+            CGImageDestinationAddImage(destination, try #require(frame.cgImage), [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.2],
+                kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 22.25, kCGImagePropertyGPSLatitudeRef: "N"],
+            ] as CFDictionary)
+        }
+        #expect(CGImageDestinationFinalize(destination))
+        let file = try prepare(url, from: .photos)
+        let sent = try #require(CGImageSourceCreateWithURL(file.url as CFURL, nil))
+        #expect(CGImageSourceGetCount(sent) == 3)
+        let frame = try #require(CGImageSourceCopyPropertiesAtIndex(sent, 1, nil) as? [CFString: Any])
+        #expect(frame[kCGImagePropertyGPSDictionary] == nil)
+        #expect((frame[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFDelayTime] as? Double == 0.2)
     }
 
     @Test func anImageOverTheLimitShrinksAndKeepsItsClearParts() throws {
@@ -171,6 +206,33 @@ private func properties(_ url: URL) throws -> [CFString: Any] {
         gateway.releaseUpload()
         await chat.finishSending()
         #expect(gateway.sent.map(\.text) == ["", "what is this?"])
+    }
+
+    /// The gateway would start the topic again for whatever still arrived.
+    @Test func nothingGoesOutToATopicBeingDeleted() async throws {
+        let topic = SessionSummary(key: "websocket:c", chatId: "c")
+        gateway.listed = [topic]
+        await workspace.sessions.load()
+        gateway.holdsUploads = true
+        try await attach("a.png")
+        chat.send()
+        chat.draft = "and this"
+        chat.send()
+        await settle()
+        gateway.deleteError = .rejected("Automations run in this topic")
+        await workspace.delete(topic)
+        #expect(workspace.chat(for: "c") === chat)
+        #expect(chat.draft == "and this", "kept, as the topic is")
+        #expect(chat.attachments.map(\.attachment.name) == ["a.png"])
+
+        gateway.deleteError = nil
+        chat.send()
+        await settle()
+        await workspace.delete(topic)
+        gateway.releaseUpload()
+        await settle()
+        #expect(gateway.sent.isEmpty, "\(gateway.sent.map(\.text))")
+        #expect(gateway.deleted == ["c"])
     }
 
     @Test func aFailedUploadReturnsItAndWhatFollowedToTheComposer() async throws {

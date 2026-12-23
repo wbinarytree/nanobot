@@ -1,6 +1,7 @@
 import Foundation
 import NanobotModel
 import NanobotProtocol
+import Synchronization
 
 public struct GatewayCredentials: Sendable, Equatable {
     /// Carries a single-use token: bootstrap again before every connection.
@@ -16,6 +17,10 @@ public actor GatewayAPI {
     private let session: URLSession
     private let mediaSession: URLSession
     private var apiToken: String?
+    /// Signed out: nothing more may load, or it would stay on the device.
+    private let isClosed = Mutex(false)
+    /// What an image or another file may take up in memory. Anything larger only goes to disk.
+    private static let mediaLimit = 64 << 20
     /// The bootstrap in flight: callers that need a token meanwhile wait for it instead of starting their own.
     private var bootstrapping: Task<GatewayCredentials, any Error>?
 
@@ -36,6 +41,8 @@ public actor GatewayAPI {
 
     private static func cachingSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
+        // Images an answer links from the web set cookies, and would see them again next time.
+        configuration.httpCookieStorage = nil
         // The shared cache skips files over half a megabyte, which most photos are. It keeps a file
         // only up to 5% of its size, so this one holds the largest the gateway accepts (20 MB).
         configuration.urlCache = URLCache(
@@ -93,11 +100,36 @@ public actor GatewayAPI {
 
     /// Sent without credentials: the gateway signs its media paths, and other addresses must not see any.
     public func media(_ source: String) async throws -> Data {
+        do {
+            let (data, response) = try await LimitedLoad.data(for: mediaRequest(source), in: mediaSession, limit: Self.mediaLimit)
+            try Self.checkStatus(response)
+            return data
+        } catch is LimitedLoad.TooLarge {
+            throw GatewayError.tooLarge
+        }
+    }
+
+    /// As `media`, but to a temporary file, whatever its size. The caller moves it away or removes it.
+    public func download(_ source: String) async throws -> URL {
+        let (file, response) = try await mediaSession.download(for: mediaRequest(source))
+        do {
+            try Self.checkStatus(response)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+        return file
+    }
+
+    private func mediaRequest(_ source: String) throws -> URLRequest {
+        guard !isClosed.withLock({ $0 }) else { throw GatewayError.notConnected }
         guard let url = Self.mediaURL(source, on: endpoint) else { throw GatewayError.http(404) }
-        let (data, response) = try await mediaSession.data(for: URLRequest(url: url, timeoutInterval: 30))
+        return URLRequest(url: url, timeoutInterval: 30)
+    }
+
+    private static func checkStatus(_ response: URLResponse) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw GatewayError.invalidResponse("not HTTP") }
         guard (200..<300).contains(status) else { throw GatewayError.http(status) }
-        return data
     }
 
     /// Hands over one file and returns the reference a message on the same connection can claim it by.
@@ -109,14 +141,22 @@ public actor GatewayAPI {
         request.setValue(file.mimeType, forHTTPHeaderField: "Content-Type")
         request.setValue(
             file.name.addingPercentEncoding(withAllowedCharacters: .alphanumerics), forHTTPHeaderField: "X-Attachment-Name")
-        let (data, response) = try await session.upload(for: request, fromFile: file.url)
+        let (data, response) = try await session.upload(for: request, fromFile: file.url, delegate: SameHostRedirects.shared)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw GatewayError.invalidResponse("not HTTP") }
         return try Self.reference(from: data, status: status)
     }
 
     /// Drops every file this device kept, as sign-out must.
     public nonisolated func forgetMedia() {
-        mediaSession.configuration.urlCache?.removeAllCachedResponses()
+        isClosed.withLock { $0 = true }
+        let session = mediaSession
+        // One still loading would be saved after the rest is gone.
+        session.getAllTasks { tasks in
+            for task in tasks { task.cancel() }
+            session.configuration.urlCache?.removeAllCachedResponses()
+        }
+        // Earlier versions left the topic list here.
+        URLCache.shared.removeAllCachedResponses()
     }
 
     /// A path the gateway signed, or a web address. The fragment is a note to clients, not part of the address.

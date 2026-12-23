@@ -79,7 +79,68 @@ import UIKit
         #expect(try await store.file(attachment("Evening ridge")) == file)
         store.clear()
         #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(try await store.file(attachment("Evening ridge")) != file)
+        await #expect(throws: CancellationError.self) { try await store.file(attachment("Evening ridge")) }
+    }
+
+    @Test func aFileStillLoadingAtSignOutIsNotKept() async throws {
+        gateway.files = ["/api/media/s/a": Data("notes".utf8)]
+        gateway.holdsMedia = true
+        let store = MediaStore(gateway: gateway)
+        let name = "\(UUID().uuidString).txt"
+        let opening = Task { try await store.file(attachment(name)) }
+        await settle()
+        store.clear()
+        gateway.releaseMedia()
+        await #expect(throws: CancellationError.self) { try await opening.value }
+        let left = FileManager.default.enumerator(at: FileManager.default.temporaryDirectory, includingPropertiesForKeys: nil)?
+            .compactMap { ($0 as? URL)?.lastPathComponent }
+        #expect(left?.contains(name) == false)
+    }
+
+    @Test func aFileTooLargeForMemoryOpensFromDisk() async throws {
+        gateway.files = ["/api/media/s/a": png(4, 4)]
+        gateway.largeFiles = ["/api/media/s/a"]
+        let store = MediaStore(gateway: gateway)
+        await #expect(throws: GatewayError.tooLarge) { try await store.loadThumbnail(attachment("a")) }
+        #expect(gateway.downloads.isEmpty, "only what the reader opens")
+        let file = try await store.file(attachment("a"))
+        #expect(file.lastPathComponent == "a.png")
+        #expect(try Data(contentsOf: file) == gateway.files["/api/media/s/a"])
+    }
+
+    /// Under 100 bytes, and 2,500 megapixels.
+    @Test func anImageThatClaimsToBeEnormousIsNotDecoded() async throws {
+        var header = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        func chunk(_ type: String, _ body: Data) {
+            let content = Data(type.utf8) + body
+            var crc: UInt32 = 0xFFFF_FFFF
+            for byte in content {
+                crc ^= UInt32(byte)
+                for _ in 0..<8 { crc = crc & 1 == 1 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+            }
+            for value in [UInt32(body.count)] { withUnsafeBytes(of: value.bigEndian) { header.append(contentsOf: $0) } }
+            header.append(content)
+            withUnsafeBytes(of: (crc ^ 0xFFFF_FFFF).bigEndian) { header.append(contentsOf: $0) }
+        }
+        let side = withUnsafeBytes(of: UInt32(50_000).bigEndian) { Data($0) }
+        chunk("IHDR", side + side + Data([1, 0, 0, 0, 0]))
+        chunk("IDAT", Data([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]))
+        chunk("IEND", Data())
+        gateway.files = ["/api/media/s/a": header]
+        await #expect(throws: MediaError.notAnImage) { try await MediaStore(gateway: gateway).loadThumbnail(attachment("a.png")) }
+    }
+
+    /// Each level draws the one below ten times: a small file, and a billion shapes.
+    @Test func anSVGThatNeverFinishesIsGivenUp() async {
+        let levels = (1...9).map { level in
+            "<g id=\"l\(level)\">" + String(repeating: "<use href=\"#l\(level - 1)\"/>", count: 10) + "</g>"
+        }.joined()
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><defs><rect id=\"l0\" width=\"1\" height=\"1\"/>\(levels)</defs><use href=\"#l9\"/></svg>"
+        let clock = ContinuousClock()
+        let took = await clock.measure {
+            #expect(await SVGRenderer.image(from: Data(svg.utf8), pixels: 100, within: .seconds(1)) == nil)
+        }
+        #expect(took < .seconds(3), "\(took)")
     }
 
     @Test func aNameFromTheWireCannotLeaveTheFolder() {

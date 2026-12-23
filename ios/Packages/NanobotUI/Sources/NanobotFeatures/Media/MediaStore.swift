@@ -39,6 +39,8 @@ final class MediaStore {
     private let folder = FileManager.default.temporaryDirectory
         .appending(path: "\(MediaStore.folderPrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
     private nonisolated static let folderPrefix = "attachments-"
+    /// Signed out: what is still on its way must not be kept.
+    private var isClosed = false
 
     init(gateway: any GatewayService, report: @escaping @MainActor (ToastMessage) -> Void = { _ in }) {
         self.gateway = gateway
@@ -87,6 +89,7 @@ final class MediaStore {
     /// Makes a picked file ready to send, and to show from this device until the gateway has it.
     func prepare(_ picked: PickedFile, limits: AttachmentLimits) async throws -> DraftAttachment {
         let file = try await FilePreparer.prepare(picked, limits: limits, in: folder)
+        try checkOpen()
         let id = UUID()
         let source = "draft:\(id.uuidString)"
         files[source] = file.url
@@ -118,14 +121,42 @@ final class MediaStore {
     func file(_ attachment: MediaAttachment) async throws -> URL {
         guard let source = attachment.source else { throw MediaError.unavailable }
         if let known = files[source], FileManager.default.fileExists(atPath: known.path) { return known }
-        let data = try await load(attachment)
-        let url = folder
-            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
-            .appending(path: Self.fileName(attachment.name, data: data), directoryHint: .notDirectory)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .completeFileProtection)
+        let url: URL
+        do {
+            let data = try await load(attachment)
+            url = try await Self.save(attachment.name, in: folder, start: data) { try data.write(to: $0, options: .completeFileProtection) }
+        } catch GatewayError.tooLarge {
+            // Straight to disk: it doesn't fit in memory, but Quick Look and other apps read it from there.
+            let download = try await gateway.download(source)
+            let start = (try? FileHandle(forReadingFrom: download).read(upToCount: 4_096)) ?? Data()
+            url = try await Self.save(attachment.name, in: folder, start: start) {
+                try FileManager.default.moveItem(at: download, to: $0)
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: $0.path)
+            }
+        }
+        try checkOpen()
         files[source] = url
         return url
+    }
+
+    /// Off the main actor: a file can take a while to write. `start` tells its type if the name doesn't.
+    @concurrent
+    private nonisolated static func save(
+        _ name: String, in folder: URL, start: Data, write: @Sendable (URL) throws -> Void
+    ) async throws -> URL {
+        let url = folder
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            .appending(path: fileName(name, data: start), directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try write(url)
+        return url
+    }
+
+    /// Something that took a while may have been written after sign-out removed the rest.
+    private func checkOpen() throws {
+        guard isClosed else { return }
+        try? FileManager.default.removeItem(at: folder)
+        throw CancellationError()
     }
 
     /// As `file`, telling the reader when there is none.
@@ -141,6 +172,7 @@ final class MediaStore {
 
     /// Signing out.
     func clear() {
+        isClosed = true
         thumbnails.removeAllObjects()
         files = [:]
         try? FileManager.default.removeItem(at: folder)
@@ -182,6 +214,9 @@ final class MediaStore {
         return SVGRenderer.canDraw(data) ? await SVGRenderer.image(from: data, pixels: CGFloat(pixels)) : nil
     }
 
+    /// Far beyond any camera's photo. A tiny file can claim to be larger, and some formats decode whole.
+    private nonisolated static let mostPixels = 200_000_000
+
     /// Off the main actor, and never larger than asked: a camera photo decodes to 200 MB.
     @concurrent
     private nonisolated static func decode(_ data: Data, pixels: Int) async -> UIImage? {
@@ -192,6 +227,9 @@ final class MediaStore {
             kCGImageSourceThumbnailMaxPixelSize: pixels,
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              !width.multipliedReportingOverflow(by: height).overflow, width * height <= mostPixels,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
     }

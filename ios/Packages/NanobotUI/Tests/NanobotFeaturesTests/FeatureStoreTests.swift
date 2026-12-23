@@ -101,8 +101,28 @@ final class FakeGateway: GatewayService {
     func mediaURL(_ source: String) -> URL? { URL(string: source) }
     func media(_ source: String) async throws -> Data {
         mediaReads.append(source)
+        if holdsMedia { await withCheckedContinuation { heldMedia.append($0) } }
+        if largeFiles.contains(source) { throw GatewayError.tooLarge }
         guard let data = files[source] else { throw GatewayError.http(404) }
         return data
+    }
+    /// Files `media` refuses, for which only `download` will do.
+    var largeFiles: Set<String> = []
+    private(set) var downloads: [String] = []
+    /// Reads of files wait for `releaseMedia()`.
+    var holdsMedia = false
+    private var heldMedia: [CheckedContinuation<Void, Never>] = []
+    func releaseMedia() {
+        let held = heldMedia
+        heldMedia = []
+        for read in held { read.resume() }
+    }
+    func download(_ source: String) async throws -> URL {
+        downloads.append(source)
+        guard let data = files[source] else { throw GatewayError.http(404) }
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try data.write(to: file)
+        return file
     }
     func newChat() async throws -> String { "fresh" }
     func attach(chatId: String) async throws { attached.append(chatId) }
@@ -115,6 +135,7 @@ final class FakeGateway: GatewayService {
 
     func send(_ text: String, files: [OutgoingFile], chatId: String, turnId: String) async throws {
         if holdsUploads, !files.isEmpty { try await withCheckedThrowingContinuation { heldUploads.append($0) } }
+        try Task.checkCancellation()
         if let sendError { throw sendError }
         sent.append((text, chatId))
         sentTurnIds.append(turnId)

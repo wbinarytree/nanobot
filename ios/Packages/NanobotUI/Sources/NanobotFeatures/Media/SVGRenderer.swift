@@ -10,9 +10,25 @@ enum SVGRenderer {
         String(decoding: data.prefix(4_096), as: UTF8.self).range(of: "<svg", options: .caseInsensitive) != nil
     }
 
-    static func image(from data: Data, pixels: CGFloat) async -> UIImage? {
+    /// A small file can keep WebKit busy for minutes, so it gets a few seconds.
+    static func image(from data: Data, pixels: CGFloat, within limit: Duration = .seconds(8)) async -> UIImage? {
         let page = Page()
-        defer { page.close() }
+        return await withCheckedContinuation { continuation in
+            var waiting: CheckedContinuation<UIImage?, Never>? = continuation
+            @MainActor func finish(_ image: UIImage?) {
+                waiting?.resume(returning: image)
+                waiting = nil
+                page.close()
+            }
+            Task { finish(await draw(data, on: page, pixels: pixels)) }
+            Task {
+                try? await Task.sleep(for: limit)
+                finish(nil)
+            }
+        }
+    }
+
+    private static func draw(_ data: Data, on page: Page, pixels: CGFloat) async -> UIImage? {
         guard await page.load(data), let size = await page.imageSize() else { return nil }
         // Its own size is only a hint, since it has no pixels: draw it large enough to zoom into.
         let scale = pixels / max(size.width, size.height)
