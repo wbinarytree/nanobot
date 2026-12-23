@@ -22,7 +22,7 @@ public final class LiveGateway: GatewayService {
     private var pendingNewChat: (requestId: String, continuation: CheckedContinuation<String, any Error>)?
     private var pendingRequests: [String: CheckedContinuation<JSONValue?, any Error>] = [:]
 
-    public init(endpoint: GatewayEndpoint, session: URLSession = .shared) {
+    public init(endpoint: GatewayEndpoint, session: URLSession = GatewayAPI.privateSession) {
         host = endpoint.baseURL.host() ?? endpoint.baseURL.absoluteString
         api = GatewayAPI(endpoint: endpoint, session: session)
         socket = GatewaySocket(api: api, session: session)
@@ -32,7 +32,7 @@ public final class LiveGateway: GatewayService {
     }
 
     /// Sign-in check: bootstrap once without opening a socket, so a wrong password is never saved.
-    nonisolated public static func verify(_ endpoint: GatewayEndpoint, session: URLSession = .shared) async throws {
+    nonisolated public static func verify(_ endpoint: GatewayEndpoint, session: URLSession = GatewayAPI.privateSession) async throws {
         _ = try await GatewayAPI(endpoint: endpoint, session: session).bootstrap()
     }
 
@@ -43,6 +43,8 @@ public final class LiveGateway: GatewayService {
     public func disconnect() {
         socket.disconnect()
         failPending(GatewayError.notConnected)
+        // Earlier versions left the topic list here.
+        URLCache.shared.removeAllCachedResponses()
     }
 
     public func statusUpdates() -> AsyncStream<ConnectionStatus> { statuses.subscribe(initial: status) }

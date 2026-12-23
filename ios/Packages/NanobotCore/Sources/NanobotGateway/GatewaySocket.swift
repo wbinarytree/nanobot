@@ -24,7 +24,7 @@ final class GatewaySocket {
     private var reconnect: Task<Void, Never>?
     private let log = Logger(subsystem: "wiki.nanobot.ios", category: "gateway")
 
-    init(api: GatewayAPI, session: URLSession = .shared) {
+    init(api: GatewayAPI, session: URLSession) {
         self.api = api
         self.session = session
     }
