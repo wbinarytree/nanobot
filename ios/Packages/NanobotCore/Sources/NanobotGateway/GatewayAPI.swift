@@ -17,10 +17,18 @@ public actor GatewayAPI {
     /// The bootstrap in flight: callers that need a token meanwhile wait for it instead of starting their own.
     private var bootstrapping: Task<GatewayCredentials, any Error>?
 
-    public init(endpoint: GatewayEndpoint, session: URLSession = .shared) {
+    public init(endpoint: GatewayEndpoint, session: URLSession = GatewayAPI.privateSession) {
         self.endpoint = endpoint
         self.session = session
     }
+
+    /// Keeps nothing on disk: the shared session would cache the topic list, titles and all, beyond sign-out.
+    public static let privateSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        return URLSession(configuration: configuration)
+    }()
 
     public func bootstrap() async throws -> GatewayCredentials {
         if let bootstrapping { return try await bootstrapping.value }
@@ -90,7 +98,7 @@ public actor GatewayAPI {
     }
 
     private func load(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: SameHostRedirects.shared)
         guard let status = (response as? HTTPURLResponse)?.statusCode else {
             throw GatewayError.invalidResponse("not HTTP")
         }

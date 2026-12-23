@@ -36,7 +36,7 @@ Each layer is a module, and dependencies only point down the list:
 
 ## Connecting
 
-Sign in with the address you open the WebUI at and its password (`channels.websocket.tokenIssueSecret`). A bare host name such as `my-mac.tailnet.ts.net` means HTTPS, which suits `tailscale serve`; plain HTTP works only where App Transport Security allows it, such as loopback and local-network addresses. The app checks the password by bootstrapping once before saving it; the password stays in the Keychain on this device only, and Sign out removes it.
+Sign in with the address you open the WebUI at and its password (`channels.websocket.tokenIssueSecret`). A bare host name such as `my-mac.tailnet.ts.net` means HTTPS, which suits `tailscale serve`; plain HTTP works only where App Transport Security allows it, such as loopback and local-network addresses. The app checks the password by bootstrapping once before saving it, and follows no redirect to another host with it; the password stays in the Keychain on this device only, and Sign out removes it.
 
 Every connection bootstraps fresh credentials from `/webui/bootstrap`: a single-use WebSocket token and a short-lived REST token. The app reconnects with capped backoff when the socket drops and immediately when it returns to the foreground. It then re-attaches the topic on screen and reloads its history, so events missed while suspended are not lost; other topics reload when they open again. A prompt the gateway never acknowledged goes back to the composer.
 
