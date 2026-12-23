@@ -37,7 +37,8 @@ public struct TranscriptRow: Sendable, Equatable, Identifiable {
         case notice(String, isFailure: Bool)
     }
 
-    public let id: Int
+    /// Stays the same for as long as the row is shown, through reloads and pages added above it.
+    public internal(set) var id: Int
     public var content: Content
     /// Files sent with a message, by the user or the agent.
     public var attachments: [MediaAttachment]
@@ -69,7 +70,10 @@ public struct Transcript: Sendable, Equatable {
     /// Chunks of streams still open. No page holds them, so a reload must carry them over.
     public private(set) var openChunks: [InboundEvent] = []
 
+    /// Ids run up from here for new rows, and down from `firstId` for earlier ones, so a row keeps its
+    /// id however much is added on either side.
     private var nextId = 0
+    private var firstId = 0
     private var stream: Segment?
     private var lastAnswer: Segment?
     private var reasoning: Segment?
@@ -161,15 +165,16 @@ public struct Transcript: Sendable, Equatable {
     }
 
     /// Rows worth drawing: an assistant row stays hidden until it has text or files.
-    public var visibleRows: [TranscriptRow] {
-        rows.filter { row in
-            if case .assistant(let text) = row.content { !Self.isBlank(text) || !row.attachments.isEmpty } else { true }
-        }
+    public var visibleRows: [TranscriptRow] { rows.filter(Self.isVisible) }
+
+    public var hasVisibleRows: Bool { rows.contains(where: Self.isVisible) }
+
+    private static func isVisible(_ row: TranscriptRow) -> Bool {
+        if case .assistant(let text) = row.content { !isBlank(text) || !row.attachments.isEmpty } else { true }
     }
 
-    private static func isBlank(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    /// Runs for every row on every update, so it stops at the first letter and copies nothing.
+    private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
 
     /// Whether the newest output is a live stream, so a separate working indicator would repeat it.
     public var isStreamingAnswer: Bool { isWorking && stream != nil }
@@ -182,6 +187,63 @@ public struct Transcript: Sendable, Equatable {
     /// Whether a prompt with this turn is shown, saved or still local.
     public func containsUser(turnId: String) -> Bool {
         rows.contains { $0.turnId == turnId && $0.isUser }
+    }
+
+    /// Adds the page before this one above it.
+    public mutating func prepend(_ page: Transcript) {
+        var page = page
+        // Its last turn may go on in the rows below, but nothing in it still runs.
+        page.settleRunningCalls(failed: false)
+        var earlier = page.rows
+        // A turn too long for one page is cut anywhere, even inside a run of tool calls.
+        if let last = earlier.last, let first = rows.first, last.turnId == first.turnId,
+           case .activity(var calls, let notes) = last.content, case .activity(let laterCalls, let laterNotes) = first.content {
+            for call in laterCalls { Self.merge(call, into: &calls) }
+            rows[0].content = .activity(calls: calls, notes: notes + laterNotes)
+            earlier.removeLast()
+        }
+        firstId -= earlier.count
+        for index in earlier.indices { earlier[index].id = firstId + index }
+        insertAbove(earlier)
+    }
+
+    /// Takes the place of `shown`, which was built from an older page. Rows both hold keep their ids.
+    /// With `keepingEarlier`, rows from before this page stay above it, if the two have a turn in
+    /// common; otherwise nothing says how much is missing between them. Returns whether any stayed.
+    public mutating func replace(_ shown: Transcript, keepingEarlier: Bool) -> Bool {
+        var starts: [String: Int] = [:]
+        for (index, row) in shown.rows.enumerated() {
+            if let turnId = row.turnId, starts[turnId] == nil { starts[turnId] = index }
+        }
+        // Where this page takes over from `shown`.
+        var start = shown.rows.count
+        if let first = rows.firstIndex(where: { $0.turnId.map { starts[$0] != nil } ?? false }), let turnId = rows[first].turnId {
+            start = starts[turnId] ?? start
+            // Notices belong to no turn; the ones right before it are in this page too.
+            for _ in 0..<first where start > 0 && shown.rows[start - 1].turnId == nil { start -= 1 }
+        }
+        var known: [TranscriptRow.Role: [Int]] = [:]
+        for row in shown.rows[start...].reversed() where Self.isVisible(row) { known[row.role, default: []].append(row.id) }
+        nextId = shown.nextId
+        firstId = shown.firstId
+        for index in rows.indices {
+            if let id = known[rows[index].role]?.popLast() {
+                rows[index].id = id
+            } else {
+                rows[index].id = nextId
+                nextId += 1
+            }
+        }
+        guard keepingEarlier, start > 0, start < shown.rows.count else { return false }
+        insertAbove(Array(shown.rows[..<start]))
+        return true
+    }
+
+    private mutating func insertAbove(_ earlier: [TranscriptRow]) {
+        rows.insert(contentsOf: earlier, at: 0)
+        stream?.row += earlier.count
+        lastAnswer?.row += earlier.count
+        reasoning?.row += earlier.count
     }
 
     /// The socket dropped while streams were open: no page holds their chunks and the ones sent
@@ -390,17 +452,22 @@ public struct Transcript: Sendable, Equatable {
                 state: event.phase == "error" ? .failed : event.phase == "end" ? .done : .running,
                 batchId: event.batchId
             )
-            if let index = calls.firstIndex(where: { $0.id == id }) {
-                let previous = calls[index]
-                calls[index] = call
-                calls[index].arguments = call.arguments ?? previous.arguments
-                calls[index].result = call.result ?? previous.result
-                calls[index].batchId = call.batchId ?? previous.batchId
-            } else {
-                calls.append(call)
-            }
+            Self.merge(call, into: &calls)
         }
         rows[row].content = .activity(calls: calls, notes: notes)
+    }
+
+    /// Adds a call, or what a later event says about one already there.
+    private static func merge(_ call: ToolCall, into calls: inout [ToolCall]) {
+        guard let index = calls.firstIndex(where: { $0.id == call.id }) else {
+            calls.append(call)
+            return
+        }
+        let previous = calls[index]
+        calls[index] = call
+        calls[index].arguments = call.arguments ?? previous.arguments
+        calls[index].result = call.result ?? previous.result
+        calls[index].batchId = call.batchId ?? previous.batchId
     }
 
     /// A turn that ended cannot leave calls spinning; unfinished ones stopped with it.
@@ -450,7 +517,25 @@ public struct Transcript: Sendable, Equatable {
 }
 
 extension TranscriptRow {
-    var isUser: Bool {
-        if case .user = content { true } else { false }
+    /// What a row is within its turn. The nth of a role is the same row in every page that holds it.
+    struct Role: Hashable {
+        enum Kind { case user, assistant, reasoning, activity, fileEdits, notice }
+
+        var turnId: String?
+        var kind: Kind
     }
+
+    var role: Role {
+        let kind: Role.Kind = switch content {
+        case .user: .user
+        case .assistant: .assistant
+        case .reasoning: .reasoning
+        case .activity: .activity
+        case .fileEdits: .fileEdits
+        case .notice: .notice
+        }
+        return Role(turnId: turnId, kind: kind)
+    }
+
+    var isUser: Bool { role.kind == .user }
 }
