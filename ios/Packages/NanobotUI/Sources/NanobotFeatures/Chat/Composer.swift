@@ -10,6 +10,11 @@ struct Composer: View {
     let defaultModelName: String?
     @FocusState private var focused: Bool
 
+    private static let gapAboveKeyboard: CGFloat = 6
+    /// The safe area only clears the home indicator. A thumb has to curl to reach the buttons right above
+    /// it, and a tap that slips there swipes the app away, so without a keyboard they sit higher up.
+    private static let gapAboveEdge: CGFloat = 20
+
     private var showsStop: Bool { store.isWorking && !store.hasDraft }
     private var canPress: Bool {
         isConnected && (showsStop || (store.hasDraft && !store.isPreparing && store.settings.switching == nil))
@@ -41,11 +46,12 @@ struct Composer: View {
             .glassEffect(.regular, in: .rect(cornerRadius: 26, style: .continuous))
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.bottom, focused ? Self.gapAboveKeyboard : Self.gapAboveEdge)
         .frame(maxWidth: 760)
         .animation(.snappy, value: store.suggestions.map(\.command))
         .animation(.snappy, value: store.attachments)
         .animation(.snappy, value: showsStop)
+        .animation(.snappy, value: focused)
         // A preset's levels are only a guess until its provider names them. Not `.task`, which iOS can
         // cancel for good while the screen is still coming in.
         .onChange(of: store.settings.preset?.name, initial: true) { Task { await store.settings.loadEfforts() } }
