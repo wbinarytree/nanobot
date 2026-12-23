@@ -75,14 +75,20 @@ struct ChatScreen: View {
         .overlay(alignment: .bottom) {
             ZStack {
                 if !isNearBottom {
-                    Button("Jump to latest", systemImage: "arrow.down") {
+                    Button {
                         roomBelow = 0
                         withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            // Over a scroll view on iPad, the glass button style lets taps through to the
+                            // row behind it. A shape of its own catches them.
+                            .contentShape(.circle)
                     }
-                    .labelStyle(.iconOnly)
-                    .font(.body.weight(.semibold))
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Jump to latest")
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
                     .padding(.bottom, 10)
                     .transition(.scale.combined(with: .opacity))
                 }
