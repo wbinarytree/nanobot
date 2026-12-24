@@ -41,7 +41,7 @@ public final class Workspace {
         let events = gateway.events()
         tasks = [
             Task { [weak self] in
-                for await status in statuses { self?.status = status }
+                for await status in statuses { self?.statusChanged(status) }
             },
             Task { [weak self] in
                 for await event in events { self?.route(event) }
@@ -148,6 +148,11 @@ public final class Workspace {
         for chat in chats.values { chat.stopSending() }
         media.clear()
         gateway.disconnect()
+    }
+
+    private func statusChanged(_ status: ConnectionStatus) {
+        if self.status == .connected, status != .connected { sessions.noteDrop() }
+        self.status = status
     }
 
     private func route(_ event: InboundEvent) {
