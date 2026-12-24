@@ -8,8 +8,9 @@ import Testing
     private let parent = FileManager.default.temporaryDirectory.appending(path: "saved-\(UUID().uuidString)")
     private let home = URL(string: "https://home.test")!
 
+    /// Unprotected, or nothing could be written while the Mac running the tests is locked.
     private func saved(for gateway: URL? = nil, pagesLimit: Int = .max) -> SavedAnswers {
-        SavedAnswers(for: gateway ?? home, in: parent, pagesLimit: pagesLimit)
+        SavedAnswers(for: gateway ?? home, in: parent, pagesLimit: pagesLimit, protection: [])
     }
 
     private func listing(_ chatIds: String...) -> TopicListing {

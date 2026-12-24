@@ -22,14 +22,16 @@ final class SavedAnswers: Sendable {
     private var pages: URL { folder.appending(path: "topics", directoryHint: .isDirectory) }
     private static let listing = "topics.json", models = "models.json"
     private let pagesLimit: Int
+    private let protection: Data.WritingOptions
 
     /// Uses a folder of this gateway's own in `parent`, and drops any other's. The pages together stay within
     /// `pagesLimit` bytes.
     init(
         for gateway: URL, in parent: URL = URL.cachesDirectory.appending(path: "gateways", directoryHint: .isDirectory),
-        pagesLimit: Int = 100 << 20
+        pagesLimit: Int = 100 << 20, protection: Data.WritingOptions = .completeFileProtection
     ) {
         self.pagesLimit = pagesLimit
+        self.protection = protection
         let name = Self.name(gateway.absoluteString)
         folder = parent.appending(path: name, directoryHint: .isDirectory)
         for other in (try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
@@ -93,7 +95,7 @@ final class SavedAnswers: Sendable {
             guard !isClosed else { return }
             // Each time, as iOS clears caches whenever it needs the space.
             try? FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
-            try? data.write(to: folder.appending(path: path), options: [.atomic, .completeFileProtection])
+            try? data.write(to: folder.appending(path: path), options: [.atomic, protection])
         }
     }
 
