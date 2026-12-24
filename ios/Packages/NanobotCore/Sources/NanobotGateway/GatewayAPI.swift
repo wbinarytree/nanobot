@@ -55,12 +55,15 @@ public actor GatewayAPI {
         if let bootstrapping { return try await bootstrapping.value }
         var request = URLRequest(url: url("/webui/bootstrap"), timeoutInterval: 15)
         request.setValue(endpoint.secret, forHTTPHeaderField: "X-Nanobot-Auth")
-        let task = Task { try Self.credentials(from: await load(request), clientId: endpoint.clientId) }
+        let task = Task {
+            let credentials = try Self.credentials(from: await load(request), clientId: endpoint.clientId)
+            // Here rather than below: whoever waits for this task can go on before the one that started it.
+            apiToken = credentials.apiToken
+            return credentials
+        }
         bootstrapping = task
         defer { bootstrapping = nil }
-        let credentials = try await task.value
-        apiToken = credentials.apiToken
-        return credentials
+        return try await task.value
     }
 
     /// WebSocket chats only, archived ones included: other channels' sessions are not attachable here.
