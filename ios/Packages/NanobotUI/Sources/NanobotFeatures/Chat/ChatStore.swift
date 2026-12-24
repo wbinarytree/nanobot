@@ -32,6 +32,8 @@ public final class ChatStore {
     /// What's shown can be out of date, and the gateway's answer is on its way.
     public private(set) var isUpdating = false
     public private(set) var earlier: Earlier = .none
+    /// The title it had when another client deleted it; nil while it exists.
+    public private(set) var deletedTitle: String?
     public private(set) var context: ContextUsage?
     /// Its model, thinking and access.
     let settings: TopicSettings
@@ -63,6 +65,8 @@ public final class ChatStore {
     @ObservationIgnored private let gateway: any GatewayService
     @ObservationIgnored private let media: MediaStore
     @ObservationIgnored private let report: @MainActor (ToastMessage) -> Void
+    /// Asks for the list of topics, which says whether this one was deleted.
+    @ObservationIgnored private let checkList: @MainActor () async -> Void
     @ObservationIgnored private let onSend: @MainActor (String) -> Void
     /// Live events that arrive while history loads, applied on top of it.
     @ObservationIgnored private var pending: [InboundEvent]?
@@ -86,13 +90,15 @@ public final class ChatStore {
     /// Asks for the page before the first row shown; nil at the start of the topic.
     @ObservationIgnored private var earlierCursor: String?
     @ObservationIgnored private var generation: String?
+    /// The gateway had messages here before.
+    @ObservationIgnored private var hasShownPage = false
     /// Pages were added above the newest one, so a reload has more to keep than it brings.
     @ObservationIgnored private var hasEarlierPages = false
 
     init(
         chatId: String, gateway: any GatewayService, media: MediaStore, settings: TopicSettings,
         commands: [SlashCommand], report: @escaping @MainActor (ToastMessage) -> Void,
-        onSend: @escaping @MainActor (String) -> Void
+        checkList: @escaping @MainActor () async -> Void, onSend: @escaping @MainActor (String) -> Void
     ) {
         self.chatId = chatId
         self.gateway = gateway
@@ -100,6 +106,7 @@ public final class ChatStore {
         self.settings = settings
         self.commands = commands
         self.report = report
+        self.checkList = checkList
         self.onSend = onSend
     }
 
@@ -188,6 +195,7 @@ public final class ChatStore {
         earlierCursor = page.beforeCursor
         generation = page.generation
         earlier = earlierCursor == nil ? .none : .available
+        hasShownPage = true
         change { $0 = saved }
         // Not `noteDrop()`: a load that a new socket started meanwhile keeps what it has buffered.
         missedLive = true
@@ -261,7 +269,7 @@ public final class ChatStore {
 
     public func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasDraft, !isPreparing, settings.switching == nil else { return }
+        guard hasDraft, !isPreparing, settings.switching == nil, deletedTitle == nil else { return }
         // As in the WebUI, a stop is the Stop button, not a message; everything else shows as sent.
         if SlashCommand.lifecycle(of: text, in: commands) == "stop_active_turn" {
             draft = ""
@@ -314,6 +322,32 @@ public final class ChatStore {
         }
     }
 
+    /// Another client deleted the topic. What's shown stays to be read, but nothing goes out any more: the
+    /// gateway would start the topic again for it, without anything that was said before.
+    func noteDeleted(title: String) {
+        deletedTitle = title
+        // Whatever is still loading is empty by now.
+        loads += 1
+        pending = nil
+        isUpdating = false
+        earlier = .none
+        if transcript.isWorking { change { $0.apply(.turnEnd(TurnEnd(chatId: chatId, outcome: "cancelled"))) } }
+        stopSending()
+    }
+
+    /// Another client wrote to the topic after it was deleted, so the gateway started it again.
+    func noteRestored() {
+        deletedTitle = nil
+        reloadSoon()
+    }
+
+    func handDraft(to other: ChatStore) {
+        other.draft = draft
+        other.attachments = attachments
+        draft = ""
+        attachments = []
+    }
+
     /// The topic is being deleted, or its gateway signed out of. What hasn't gone out stays here: the
     /// gateway would start the topic again for it.
     func stopSending() {
@@ -337,6 +371,7 @@ public final class ChatStore {
     }
 
     func handle(_ event: InboundEvent) {
+        guard deletedTitle == nil else { return }
         switch event {
         case .historyInvalidated:
             // What was buffered belongs to the history that's gone.
@@ -371,7 +406,7 @@ public final class ChatStore {
 
     /// A new socket: catch up on what the old one missed.
     func reconnected() {
-        guard hasOpened else { return }
+        guard hasOpened, deletedTitle == nil else { return }
         noteDrop()
         reloadSoon()
     }
@@ -392,6 +427,7 @@ public final class ChatStore {
     }
 
     private func load() async {
+        guard deletedTitle == nil else { return }
         loads += 1
         let load = loads
         let acceptedBefore = accepted
@@ -407,6 +443,11 @@ public final class ChatStore {
         do {
             let page = hasEarlierPages ? try await wholePage(before: nil) : try await gateway.history(chatId: chatId, before: nil)
             guard load == loads else { return }
+            if page.isMissing, hasShownPage {
+                // Most likely deleted. An empty page would take away what's being read before the list says so.
+                await checkList()
+                guard load == loads else { return }
+            }
             var loaded = await Self.project(page, activeTurnId: page.activeTurnId)
             guard load == loads else { return }
             // On the page alone: what's added to it below may be newer than messages it doesn't reach.
@@ -441,6 +482,7 @@ public final class ChatStore {
                 earlier = .available
             }
             generation = page.generation
+            hasShownPage = !page.events.isEmpty
             change { $0 = loaded }
             phase = .ready
             // A stream that ended while this page loaded can still lack its start; the next page has it.

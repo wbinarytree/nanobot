@@ -83,16 +83,19 @@ public struct HistoryPage: Sendable, Equatable {
     public var generation: String?
     /// The gateway's running turn, if any: history alone cannot say whether a turn is still live.
     public var activeTurnId: String?
+    /// The gateway has nothing under this name: the topic was deleted, or nothing was said in it yet.
+    public var isMissing: Bool
 
     public init(
         events: [InboundEvent], beforeCursor: String? = nil, startsMidTurn: Bool = false, generation: String? = nil,
-        activeTurnId: String? = nil
+        activeTurnId: String? = nil, isMissing: Bool = false
     ) {
         self.events = events
         self.beforeCursor = beforeCursor
         self.startsMidTurn = startsMidTurn
         self.generation = generation
         self.activeTurnId = activeTurnId
+        self.isMissing = isMissing
     }
 }
 

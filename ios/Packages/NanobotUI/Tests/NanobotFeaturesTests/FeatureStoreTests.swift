@@ -227,6 +227,13 @@ func settle() async {
     for _ in 0..<20 { await Task.yield() }
 }
 
+/// Waits for what takes real time, however busy the machine is.
+@MainActor
+func eventually(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    return condition()
+}
+
 @MainActor
 @Suite struct ChatStoreTests {
     @Test func loadsHistoryAndAttachesForLiveEvents() async {
@@ -936,5 +943,98 @@ func settle() async {
         let app = AppStore(environment: .demo)
         await app.signIn(address: "ftp://nope", password: "x")
         #expect(app.signInError?.hasPrefix("Enter the gateway address") == true)
+    }
+}
+
+/// Another client deletes a topic this one shows.
+@MainActor
+@Suite struct DeletedElsewhereTests {
+    private let gateway = FakeGateway()
+
+    private func opened() async -> (Workspace, ChatStore) {
+        gateway.listed = [SessionSummary(key: "websocket:c", chatId: "c", title: "Plan"),
+                          SessionSummary(key: "websocket:d", chatId: "d", title: "Other")]
+        gateway.history["c"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "c", text: "hi", turnId: "t"))])
+        let workspace = Workspace(gateway: gateway)
+        await workspace.sessions.load()
+        workspace.selection = "c"
+        let chat = workspace.chat(for: "c")
+        await chat.open()
+        return (workspace, chat)
+    }
+
+    private func deleteElsewhere() {
+        gateway.listed.removeAll { $0.chatId == "c" }
+        gateway.history["c"] = HistoryPage(events: [], isMissing: true)
+    }
+
+    @Test func itsMessagesStayToBeReadButNothingBringsItBack() async {
+        let (workspace, chat) = await opened()
+        chat.draft = "one more thing"
+        deleteElsewhere()
+        await workspace.sessions.load()
+        #expect(chat.deletedTitle == "Plan")
+        #expect(chat.transcript.visibleRows.map(\.content) == [.user("hi")])
+        chat.send()
+        await settle()
+        #expect(gateway.sent.isEmpty)
+        #expect(chat.draft == "one more thing")
+        await chat.reload()
+        #expect(chat.transcript.visibleRows.count == 1)
+    }
+
+    @Test func theDraftGoesOnInANewTopic() async {
+        let (workspace, chat) = await opened()
+        chat.draft = "one more thing"
+        deleteElsewhere()
+        await workspace.sessions.load()
+        await workspace.carryOnElsewhere(from: chat)
+        #expect(workspace.selection == "fresh")
+        #expect(workspace.chat(for: "fresh").draft == "one more thing")
+    }
+
+    /// After a reconnect the empty history can arrive before the list does.
+    @Test func anEmptyHistoryAsksTheListBeforeItClearsTheScreen() async {
+        let (workspace, chat) = await opened()
+        deleteElsewhere()
+        await chat.reload()
+        withExtendedLifetime(workspace) {}
+        #expect(chat.deletedTitle == "Plan")
+        #expect(chat.transcript.visibleRows.count == 1)
+    }
+
+    @Test func aTopicStillListedIsOnlyEmpty() async {
+        let (workspace, chat) = await opened()
+        gateway.history["c"] = HistoryPage(events: [], isMissing: true)
+        await chat.reload()
+        withExtendedLifetime(workspace) {}
+        #expect(chat.deletedTitle == nil)
+        #expect(chat.transcript.visibleRows.isEmpty)
+    }
+
+    @Test func aTopicStartedAgainOpensAgain() async {
+        let (workspace, chat) = await opened()
+        deleteElsewhere()
+        await workspace.sessions.load()
+        gateway.listed.append(SessionSummary(key: "websocket:c", chatId: "c", title: "Back"))
+        gateway.history["c"] = HistoryPage(events: [.userMessage(UserMessage(chatId: "c", text: "again", turnId: "u"))])
+        await workspace.sessions.load()
+        #expect(chat.deletedTitle == nil)
+        #expect(await eventually { chat.transcript.visibleRows.map(\.content) == [.user("again")] })
+    }
+
+    /// Deleting here, and topics too new for the gateway to list, are no surprise.
+    @Test func onlyOtherClientsDeletionsCount() async {
+        let (workspace, _) = await opened()
+        await workspace.newChat()
+        let fresh = workspace.chat(for: "fresh")
+        await workspace.sessions.load()
+        #expect(fresh.deletedTitle == nil)
+        var told: [String: String] = [:]
+        workspace.sessions.onDeletedElsewhere = { told = $0 }
+        await workspace.delete(SessionSummary(key: "websocket:d", chatId: "d"))
+        gateway.listed.removeAll { $0.chatId == "d" }
+        await workspace.sessions.load()
+        #expect(told.isEmpty)
     }
 }

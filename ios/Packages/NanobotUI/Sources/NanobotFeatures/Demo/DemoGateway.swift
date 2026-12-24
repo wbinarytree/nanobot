@@ -25,6 +25,8 @@ public final class DemoGateway: GatewayService {
     private var failsEarlierPage = ProcessInfo.processInfo.environment["NANOBOT_DEMO_FAIL_EARLIER"] == "1"
     /// `NANOBOT_DEMO_SLOW=3`: the list and the newest page of a topic take three seconds, as on a poor connection.
     private let slowness = ProcessInfo.processInfo.environment["NANOBOT_DEMO_SLOW"].flatMap(Double.init)
+    /// `NANOBOT_DEMO_DELETE=5`: another client deletes the topic being watched, five seconds after it opens.
+    private let deletesAfter = ProcessInfo.processInfo.environment["NANOBOT_DEMO_DELETE"].flatMap(Double.init)
     /// `NANOBOT_DEMO_SAVED=1`: as if the app had shown everything before.
     private let isSaved = ProcessInfo.processInfo.environment["NANOBOT_DEMO_SAVED"] == "1"
 
@@ -206,6 +208,14 @@ public final class DemoGateway: GatewayService {
     }
 
     public func attach(chatId: String) async throws {
+        if let deletesAfter, list.contains(where: { $0.chatId == chatId }) {
+            Task {
+                try? await Task.sleep(for: .seconds(deletesAfter))
+                list.removeAll { $0.chatId == chatId }
+                histories[chatId] = nil
+                emit(.sessionsChanged)
+            }
+        }
         // The running demo chat keeps working once someone is watching.
         if chatId == "flaky", played.insert(chatId).inserted { play(Self.flakyContinuation, in: chatId) }
     }

@@ -30,6 +30,8 @@ public final class SessionsStore {
 
     /// Runs whenever a newer list is in.
     @ObservationIgnored var onListed: @MainActor () -> Void = {}
+    /// Runs when topics are gone from the list that weren't deleted here, with the titles they had.
+    @ObservationIgnored var onDeletedElsewhere: @MainActor ([String: String]) -> Void = { _ in }
     @ObservationIgnored private let gateway: any GatewayService
     /// Chats created here that the gateway does not list until their first message.
     @ObservationIgnored private var created: [String: SessionSummary] = [:]
@@ -111,6 +113,9 @@ public final class SessionsStore {
             runAfter = runAfter.filter { $0.value.listing >= listing }
             let known = Set(listed.map(\.chatId))
             created = created.filter { !known.contains($0.key) }
+            // One deleted here left the list at once, so it isn't among these.
+            let gone = sessions.map(\.chatId).filter { !known.contains($0) && created[$0] == nil }
+            let titles = Dictionary(gone.map { ($0, title(for: $0)) }) { first, _ in first }
             sessions = (listed + created.values).compactMap { session in
                 guard !deleting.contains(session.chatId), deletedAfter[session.chatId] == nil else { return nil }
                 var session = session
@@ -123,6 +128,7 @@ public final class SessionsStore {
             }
             selection.formIntersection(sessions.map(\.key))
             phase = .loaded
+            if !titles.isEmpty { onDeletedElsewhere(titles) }
             onListed()
         } catch {
             if sessions.isEmpty { phase = .failed(error.localizedDescription) }

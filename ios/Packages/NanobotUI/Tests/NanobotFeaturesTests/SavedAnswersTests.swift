@@ -140,11 +140,10 @@ import Testing
 
         gateway.change(to: .connected)
         gateway.emit(.ready(chatId: "connection"))
-        await settle()
-        #expect(texts(chat).count == 4)
+        #expect(await eventually { texts(chat).count == 4 })
     }
 
-    @Test func aFailedRefreshKeepsTheSavedPageAndTriesAgain() async throws {
+    @Test func aFailedRefreshKeepsTheSavedPageAndTriesAgain() async {
         let gateway = FakeGateway()
         gateway.savedPages["c"] = HistoryPage(events: exchange(1), generation: "g")
         gateway.history["c"] = HistoryPage(events: exchange(1) + exchange(2), generation: "g")
@@ -155,8 +154,7 @@ import Testing
         #expect(texts(chat) == ["question 1", "answer 1"])
         #expect(!chat.isUpdating)
         gateway.historyError = nil
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(texts(chat).count == 4)
+        #expect(await eventually { texts(chat).count == 4 })
     }
 
     /// The socket can come up while the page is read from disk, and its load is already listening.
