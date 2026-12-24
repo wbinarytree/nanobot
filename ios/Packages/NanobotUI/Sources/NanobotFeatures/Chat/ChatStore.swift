@@ -29,6 +29,8 @@ public final class ChatStore {
     public private(set) var isWorking = false
     public private(set) var hasRows = false
     public private(set) var phase: Phase = .loading
+    /// What's shown can be out of date, and the gateway's answer is on its way.
+    public private(set) var isUpdating = false
     public private(set) var earlier: Earlier = .none
     public private(set) var context: ContextUsage?
     /// Its model, thinking and access.
@@ -168,7 +170,29 @@ public final class ChatStore {
         guard !hasOpened || isStale else { return }
         hasOpened = true
         isStale = false
-        await Task { await load() }.value
+        await Task {
+            await showSaved()
+            // Without a connection only the next one can bring news, and it reloads the topic on screen.
+            if hasRows, gateway.status != .connected { return }
+            await load()
+        }.value
+    }
+
+    /// Shows the topic as this device kept it, until the gateway answers. From there on it's as if the
+    /// socket had dropped back then: the next page takes over from these rows, or starts the topic over.
+    private func showSaved() async {
+        guard phase == .loading, transcript.rows.isEmpty, let page = await gateway.savedHistory(chatId: chatId) else { return }
+        // Not its active turn: whether that still runs is the gateway's to say.
+        let saved = await Self.project(page)
+        guard phase == .loading, transcript.rows.isEmpty, saved.hasVisibleRows else { return }
+        earlierCursor = page.beforeCursor
+        generation = page.generation
+        earlier = earlierCursor == nil ? .none : .available
+        change { $0 = saved }
+        // Not `noteDrop()`: a load that a new socket started meanwhile keeps what it has buffered.
+        missedLive = true
+        transcript.noteDrop()
+        phase = .ready
     }
 
     public func reload() async { await load() }
@@ -373,6 +397,8 @@ public final class ChatStore {
         let acceptedBefore = accepted
         // An unfinished earlier load's buffer carries on: this page is newer, and repeats are skipped.
         if pending == nil { pending = [] }
+        isUpdating = missedLive && hasRows
+        defer { if load == loads { isUpdating = false } }
         if gateway.status == .connected {
             // Read history only once the socket is subscribed, so the page and the socket overlap
             // rather than leave a gap; `represents` drops the overlap.

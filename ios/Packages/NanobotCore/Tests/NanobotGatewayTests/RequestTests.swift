@@ -5,7 +5,7 @@ import Testing
 @testable import NanobotGateway
 
 /// Answers in place of the network, and remembers what it was asked.
-private final class StubServer: URLProtocol, @unchecked Sendable {
+final class StubServer: URLProtocol, @unchecked Sendable {
     struct Answer: Sendable {
         var status = 200
         var headers: [String: String] = [:]
@@ -104,7 +104,7 @@ private final class StubServer: URLProtocol, @unchecked Sendable {
         StubServer.answers.withLock { $0["https://home.test/api/media/s/p"] = .init(chunks: [Data("x".utf8)]) }
         let api = api("https://home.test")
         #expect(try await api.media("/api/media/s/p") == Data("x".utf8))
-        api.forgetMedia()
+        api.forgetEverything()
         await #expect(throws: GatewayError.notConnected) { try await api.media("/api/media/s/p") }
         await #expect(throws: GatewayError.notConnected) { try await api.download("/api/media/s/p") }
     }

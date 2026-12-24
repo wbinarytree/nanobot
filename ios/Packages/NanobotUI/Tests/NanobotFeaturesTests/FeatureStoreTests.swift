@@ -39,7 +39,18 @@ final class FakeGateway: GatewayService {
     func suspend() { suspensions += 1 }
     func resume() {}
     func disconnect() {}
-    func statusUpdates() -> AsyncStream<ConnectionStatus> { AsyncStream { $0.yield(status) } }
+    private var watchers: [AsyncStream<ConnectionStatus>.Continuation] = []
+    func statusUpdates() -> AsyncStream<ConnectionStatus> {
+        let (stream, continuation) = AsyncStream.makeStream(of: ConnectionStatus.self)
+        watchers.append(continuation)
+        continuation.yield(status)
+        return stream
+    }
+
+    func change(to status: ConnectionStatus) {
+        self.status = status
+        for watcher in watchers { watcher.yield(status) }
+    }
 
     func events() -> AsyncStream<InboundEvent> {
         let (stream, continuation) = AsyncStream.makeStream(of: InboundEvent.self)
@@ -51,10 +62,25 @@ final class FakeGateway: GatewayService {
         for subscriber in subscribers { subscriber.yield(event) }
     }
 
-    func sessions() async throws -> [SessionSummary] {
-        let listed = self.listed
+    var listingError: GatewayError?
+    func listing() async throws -> TopicListing {
+        let listing = TopicListing(sessions: listed, sidebar: sidebar, defaultScope: defaultScopeListed)
         if holdsListings { await withCheckedContinuation { heldListings.append($0) } }
-        return listed
+        if let listingError { throw listingError }
+        return listing
+    }
+
+    /// What this device kept from an earlier launch.
+    var savedTopics: TopicListing?
+    var savedModels: ModelSettings?
+    var savedPages: [String: HistoryPage] = [:]
+    /// Runs while a saved page is being read.
+    var duringSavedHistory: (@MainActor () async -> Void)?
+    func savedListing() -> TopicListing? { savedTopics }
+    func savedModelSettings() -> ModelSettings? { savedModels }
+    func savedHistory(chatId: String) async -> HistoryPage? {
+        await duringSavedHistory?()
+        return savedPages[chatId]
     }
 
     func history(chatId: String, before cursor: String?) async throws -> HistoryPage {
@@ -87,10 +113,7 @@ final class FakeGateway: GatewayService {
     var sidebarError: GatewayError?
     private(set) var archivedCalls: [(keys: [String], archived: Bool)] = []
     var archiveError: GatewayError?
-    func sidebarState() async throws -> SidebarState { sidebar }
-    func automationCounts() async throws -> [String: Int] { [:] }
     var defaultScopeListed: WorkspaceScope?
-    func defaultScope() async throws -> WorkspaceScope? { defaultScopeListed }
     var models = ModelSettings(presets: [], defaultPreset: "default")
     func modelSettings() async throws -> ModelSettings { models }
     /// By model.

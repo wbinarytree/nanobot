@@ -20,6 +20,8 @@ public final class SessionsStore {
     public private(set) var automationCounts: [String: Int] = [:]
     /// Where topics start out.
     public private(set) var defaultScope: WorkspaceScope?
+    /// The list shown can be out of date, and the gateway's answer is on its way.
+    public private(set) var isUpdating = false
     public var query = ""
     public var scope: TopicScope = .all
     public var showsArchive = false
@@ -46,6 +48,8 @@ public final class SessionsStore {
     @ObservationIgnored private var listingsStarted = 0
     @ObservationIgnored private var listingShown = 0
     @ObservationIgnored private var refresh: Task<Void, Never>?
+    /// The list is from before the app opened, or from before the socket dropped.
+    @ObservationIgnored private var isBehind = true
     /// Sidebar edits not yet saved: a broadcast of an older document must not undo them.
     @ObservationIgnored private var sidebarWrites = 0
     /// Listings started before the last sidebar save was confirmed, which may hold the older document.
@@ -53,6 +57,17 @@ public final class SessionsStore {
 
     init(gateway: any GatewayService) {
         self.gateway = gateway
+        guard let saved = gateway.savedListing() else { return }
+        sessions = saved.sessions.map { session in
+            // Most turns have ended since; the gateway says which haven't.
+            var session = session
+            session.isRunning = false
+            session.runStartedAt = nil
+            return session
+        }
+        sidebar = saved.sidebar
+        automationCounts = saved.automationCounts
+        defaultScope = saved.defaultScope
     }
 
     public var catalog: TopicCatalog {
@@ -65,6 +80,9 @@ public final class SessionsStore {
         sessions.first { $0.chatId == chatId }
     }
 
+    /// Started here, with nothing said in it yet, so there is nothing to wait for either.
+    func isUnused(_ chatId: String) -> Bool { created[chatId]?.preview.isEmpty == true }
+
     /// The title the list shows, so a rename in any client shows here too.
     public func title(for chatId: String) -> String {
         guard let session = session(for: chatId) else { return "New topic" }
@@ -74,19 +92,20 @@ public final class SessionsStore {
     public func load() async {
         listingsStarted += 1
         let listing = listingsStarted
-        // Pins, renames and projects are part of the list, as in the WebUI: no partial listings.
-        async let listedSessions = gateway.sessions()
-        async let sidebarState = gateway.sidebarState()
-        async let counts = gateway.automationCounts()
-        async let scope = gateway.defaultScope()
+        if isBehind, !sessions.isEmpty { isUpdating = true }
+        // A newer listing under way goes on updating.
+        defer { if listing == listingsStarted { isUpdating = false } }
         do {
-            let (listed, loadedSidebar, loadedCounts, loadedScope) = try await (listedSessions, sidebarState, counts, scope)
+            let loaded = try await gateway.listing()
             // Listings can finish out of order; an older one must not replace a newer one.
             guard listing > listingShown else { return }
             listingShown = listing
-            if sidebarWrites == 0, listing > sidebarSavedAfter { sidebar = loadedSidebar }
-            automationCounts = loadedCounts
-            defaultScope = loadedScope
+            isBehind = false
+            isUpdating = false
+            if sidebarWrites == 0, listing > sidebarSavedAfter { sidebar = loaded.sidebar }
+            automationCounts = loaded.automationCounts
+            defaultScope = loaded.defaultScope
+            let listed = loaded.sessions
             deletedAfter = deletedAfter.filter { $0.value >= listing }
             archivedAfter = archivedAfter.filter { $0.value.listing >= listing }
             runAfter = runAfter.filter { $0.value.listing >= listing }
@@ -109,6 +128,9 @@ public final class SessionsStore {
             if sessions.isEmpty { phase = .failed(error.localizedDescription) }
         }
     }
+
+    /// The socket dropped, and with it whatever would have kept the list current.
+    func noteDrop() { isBehind = true }
 
     /// Leaves the list at once; returns it if the gateway refuses.
     func delete(_ session: SessionSummary) async throws {

@@ -122,7 +122,7 @@ struct ChatScreen: View {
         }
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) {
-                ConnectionBanner(status: workspace.status)
+                if workspace.status != .connecting { ConnectionBanner(status: workspace.status) }
                 Composer(store: store, isConnected: workspace.isConnected, defaultModelName: workspace.defaultModelName)
             }
         }
@@ -131,6 +131,7 @@ struct ChatScreen: View {
         .environment(\.isConnected, workspace.isConnected)
         .navigationTitle(workspace.sessions.title(for: store.chatId))
         .navigationBarTitleDisplayMode(.inline)
+        .progressSubtitle(status: workspace.status, isUpdating: store.isUpdating)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -162,10 +163,8 @@ struct ChatScreen: View {
     @ViewBuilder
     private var content: some View {
         switch store.phase {
-        case .loading where !store.hasRows:
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(.top, 120)
+        case .loading where !store.hasRows && !workspace.sessions.isUnused(store.chatId):
+            TranscriptPlaceholder()
         case .failed(let reason):
             ContentUnavailableView {
                 Label("Couldn't open this topic", systemImage: "bubble.left.and.exclamationmark.bubble.right")
