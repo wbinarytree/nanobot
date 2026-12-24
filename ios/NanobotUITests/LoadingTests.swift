@@ -56,6 +56,28 @@ final class LoadingTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["What should we work on?"].waitForExistence(timeout: 3))
     }
 
+    /// The topic can be deleted in the WebUI while it's open here.
+    @MainActor
+    func testATopicDeletedElsewhereStaysReadableAndItsDraftMovesOn() {
+        open(["NANOBOT_DEMO_DELETE": "6", "NANOBOT_DEMO_CHAT": "tests"])
+        XCTAssertTrue(answer.waitForExistence(timeout: 5))
+        let composer = app.descendants(matching: .any)["composer"]
+        composer.tap()
+        composer.typeText("One more thing")
+        XCTAssertTrue(app.staticTexts["This topic was deleted on another device"].waitForExistence(timeout: 12))
+        XCTAssertFalse(composer.exists)
+        XCTAssertTrue(answer.exists)
+        XCTAssertTrue(app.navigationBars["Speed up the WebUI test suite"].exists)
+        attach("deleted elsewhere")
+        app.buttons["Continue in a New Topic"].tap()
+        XCTAssertTrue(app.staticTexts["What should we work on?"].waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "One more thing")
+        attach("draft moved on")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["Morning briefing"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Speed up the WebUI test suite"].exists)
+    }
+
     @MainActor
     private var answer: XCUIElement {
         app.scrollViews["transcript"].staticTexts.matching(NSPredicate(format: "label CONTAINS 'Most of what'")).firstMatch

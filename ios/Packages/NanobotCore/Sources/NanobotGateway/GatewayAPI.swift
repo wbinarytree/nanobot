@@ -112,7 +112,7 @@ public actor GatewayAPI {
             return try keep(await getTagged(path), of: chatId, in: saved)
         } catch GatewayError.http(404) {
             saved?.removePage(of: chatId)
-            return HistoryPage(events: [])
+            return HistoryPage(events: [], isMissing: true)
         }
     }
 
