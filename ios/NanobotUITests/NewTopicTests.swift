@@ -20,9 +20,11 @@ final class NewTopicTests: XCTestCase {
         launch(style: "sunset")
         app.buttons["model"].tap()
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'deepseek-flash'")).firstMatch.tap()
+        let top = app.staticTexts["Active"].frame.minY
         composer.tap()
         composer.typeText("What's new today?")
         attach("typing")
+        XCTAssertEqual(app.staticTexts["Active"].frame.minY, top, accuracy: 1, "the keyboard doesn't move the topics")
         app.buttons["Send"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["composer"].waitForExistence(timeout: 5), "the topic opens")
         XCTAssertTrue(app.staticTexts["What's new today?"].firstMatch.waitForExistence(timeout: 5))

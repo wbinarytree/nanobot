@@ -16,7 +16,8 @@ struct SessionsView: View {
     @State private var renaming: Topic?
     @State private var pendingDelete: [Topic] = []
     @FocusState private var searchFocused: Bool
-    @State private var screen = ScreenMetrics()
+    @State private var screenHeight: CGFloat = 0
+    @State private var barsHeight: CGFloat = 0
     /// On the screen, wherever the keyboard has moved it.
     @State private var composerTop: CGFloat?
     @Environment(\.theme) private var theme
@@ -40,12 +41,11 @@ struct SessionsView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollContentBackground(.hidden)
         .contentMargins(.top, heroInset, for: .scrollContent)
-        .onGeometryChange(for: ScreenMetrics.self) { proxy in
-            ScreenMetrics(
-                height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom,
-                top: proxy.safeAreaInsets.top
-            )
-        } action: { screen = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { barsHeight = $0 }
+        .background {
+            // The whole screen, so that the first card stays where it is when the keyboard comes up.
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }.ignoresSafeArea()
+        }
         // The rows end behind the composer: over a scene they'd show again in the gap below it.
         .mask { ListFade(from: showsComposer ? composerTop : nil).ignoresSafeArea() }
         .sceneLens(.open)
@@ -131,12 +131,12 @@ struct SessionsView: View {
         }
     }
 
-    /// Over a style's scene the first card starts lower, leaving the scene's horizon in view, as the
-    /// WebUI's overview does on a phone. Searching gives the space back to the list. Selecting doesn't:
+    /// Over a style's scene the first card starts lower, leaving some of it in view, as the WebUI's
+    /// overview does on a phone. Searching gives the space back to the list. Selecting doesn't:
     /// the rows would move between one tap and the next.
     private var heroInset: CGFloat {
         guard let scene = theme.scene, !isSearching, !store.showsArchive else { return 0 }
-        return max(0, screen.height * scene.horizon - screen.top)
+        return max(0, screenHeight * scene.horizon - barsHeight)
     }
 
     private func rows(_ topics: [Topic]) -> some View {
@@ -311,11 +311,6 @@ private struct ListFade: View {
             }
         }
     }
-}
-
-private struct ScreenMetrics: Equatable {
-    var height: CGFloat = 0
-    var top: CGFloat = 0
 }
 
 /// Plain rows on the canvas; frosted cards over a scene.

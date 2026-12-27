@@ -10,13 +10,8 @@ public enum ThemeScene: Equatable, Sendable {
     case paper
     case sunset
 
-    /// How far down the screen the overview's first card starts, leaving the scene's horizon in view.
-    public var horizon: Double {
-        switch self {
-        case .paper: 0.3
-        case .sunset: 0.44
-        }
-    }
+    /// How far down the screen the overview's first card starts, leaving the sky and Sunset's sun in view.
+    public var horizon: Double { 0.3 }
 }
 
 /// How a screen sees the scene behind it.
