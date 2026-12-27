@@ -197,16 +197,11 @@ struct SessionsView: View {
     @ToolbarContentBuilder
     private func toolbar(_ catalog: TopicCatalog) -> some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button {
-                store.scope = .all
-                store.showsArchive = false
-                store.selection = []
-            } label: {
-                BrandMark().frame(width: 26, height: 26)
-            }
-            .accessibilityLabel("Home")
+            Button("nanobot settings") { showsSettings = true }
+                .buttonStyle(BrandButtonStyle())
+                .accessibilityLabel("nanobot settings")
         }
-        .sharedBackgroundVisibility(.visible)
+        .sharedBackgroundVisibility(.hidden)
         if !catalog.live.isEmpty {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showsActive = true } label: {
