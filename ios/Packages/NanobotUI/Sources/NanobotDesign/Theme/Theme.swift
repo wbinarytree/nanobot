@@ -54,10 +54,10 @@ public struct ThemeColors: Equatable, Sendable {
     /// The WebUI's styled tokens: `--background`, `--style-message` and `--style-accent`. Its send arrow
     /// takes the background's colour, dark on the lighter orange at dusk.
     public static let warm = ThemeColors(
-        canvas: Color(light: 0xFCFAF8, dark: 0x1D1E20),
+        canvas: Color(light: 0xFCFAF8, dark: 0x1F1F1F),
         userBubble: Color(light: 0xF8EDE0, dark: 0x39332F),
-        accent: Color(light: 0xC85214, dark: 0xEF9847),
-        onAccent: Color(light: 0xFCFAF8, dark: 0x1D1E20)
+        accent: Color(light: 0xB5470C, dark: 0xEF9847),
+        onAccent: Color(light: 0xFCFAF8, dark: 0x1F1F1F)
     )
 }
 
@@ -82,7 +82,7 @@ public struct SurfaceBackground: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// `--liquid-glass-surface-bg`: the card's tint over the frost.
-    private static let frost = Color(light: 0xFFFFFF, dark: 0x313133)
+    private static let frost = Color(light: 0xFFFFFF, dark: 0x262626)
 
     public init(highlighted: Bool = false) {
         self.highlighted = highlighted
