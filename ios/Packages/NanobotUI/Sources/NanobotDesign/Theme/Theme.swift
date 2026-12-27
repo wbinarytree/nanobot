@@ -73,15 +73,17 @@ extension EnvironmentValues {
     @Entry public var theme: Theme = ThemePreset.default.theme
 }
 
-/// A list row's surface: the canvas under plain surfaces, a frosted card over a scene. The card turns
-/// solid under Reduce Transparency and Increase Contrast, as the WebUI's glass does.
+/// A list row's surface: the canvas under plain surfaces, a translucent card over a scene. The card
+/// turns solid under Reduce Transparency and Increase Contrast, as the WebUI's glass does.
 public struct SurfaceBackground: View {
     private let highlighted: Bool
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    /// `--liquid-glass-surface-bg`: the card's tint over the frost.
+    /// The colour of `--liquid-glass-surface-bg`, but no blur under it: each row draws its own background,
+    /// and a blur that ends at the row's edges leaves a step in the card at every one of them. It covers
+    /// a little more than the WebUI's instead, so that the scene stays quiet behind the text.
     private static let frost = Color(light: 0xFFFFFF, dark: 0x262626)
 
     public init(highlighted: Bool = false) {
@@ -93,8 +95,7 @@ public struct SurfaceBackground: View {
         case .frosted:
             let solid = reduceTransparency || contrast == .increased
             ZStack {
-                if !solid { Rectangle().fill(.ultraThinMaterial) }
-                Self.frost.opacity(solid ? 1 : 0.7)
+                Self.frost.opacity(solid ? 1 : 0.86)
                 if highlighted { Palette.ink.opacity(0.06) }
             }
         case .plain:
