@@ -51,8 +51,8 @@ final class GatewaySmokeTests: XCTestCase {
         wait(for: [expectation(for: listed, evaluatedWith: nil)], timeout: 15)
     }
 
-    /// Uses up a fresh code: `TEST_RUNNER_NANOBOT_PAIR_LINK="nanobot://pair?code=…"`. Leaves the device in the
-    /// gateway's list, signed out.
+    /// Uses up a fresh code: `TEST_RUNNER_NANOBOT_PAIR_LINK="nanobot://pair?code=…"`. Signs out at the end, so
+    /// `nanobot mobile devices` shows no more devices than before.
     @MainActor
     func testPairingOutlivesARelaunch() throws {
         guard let link = ProcessInfo.processInfo.environment["NANOBOT_PAIR_LINK"].flatMap(URL.init(string:)) else {

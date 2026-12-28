@@ -22,7 +22,8 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         return URLSession(configuration: configuration)
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    /// All but this Mac, where a test may run a socket: URLSession asks here about those as well, as http.
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host() != "127.0.0.1" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 

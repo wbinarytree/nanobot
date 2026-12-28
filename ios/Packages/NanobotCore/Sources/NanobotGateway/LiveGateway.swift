@@ -67,9 +67,15 @@ public final class LiveGateway: GatewayService {
     public func suspend() { socket.suspend() }
     public func resume() { socket.resume() }
 
-    /// Signing out, so nothing of this gateway stays on the device.
+    /// Signing out, so nothing of this gateway stays on the device. A paired device also leaves the gateway's
+    /// list, if it can be told; without a connection, it has to be removed there by hand.
     public func disconnect() {
-        socket.disconnect()
+        if case .device(let id, _) = api.endpoint.credential {
+            socket.disconnect(saying: .request(
+                requestId: Self.requestId(), action: "mobile_devices.delete", payload: ["device_id": .string(id)]))
+        } else {
+            socket.disconnect()
+        }
         failPending(GatewayError.notConnected)
         api.forgetEverything()
     }
