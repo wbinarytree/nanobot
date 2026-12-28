@@ -5,7 +5,10 @@ import SwiftUI
 extension AppEnvironment {
     /// Never reaches a network: sign-in always succeeds into the demo gateway.
     public static var demo: AppEnvironment {
-        AppEnvironment(credentials: InMemoryCredentialStore(), verify: { _ in }, makeGateway: { _ in DemoGateway() })
+        AppEnvironment(
+            credentials: InMemoryCredentialStore(), verify: { _ in },
+            pair: { SavedGateway(baseURL: $0.addresses[0], credential: .device(id: "demo", secret: "demo")) },
+            makeGateway: { _ in DemoGateway() })
     }
 }
 
