@@ -7,8 +7,14 @@ set your own NANOBOT_BUNDLE_ID in Config/Local.xcconfig; the script refuses the
 project's placeholder.
 
 App Store Connect must have an app record with that identifier before the first
-upload, and Xcode must be signed in to the account. Uploading may register the
-identifier and create a distribution certificate there.
+upload. Uploading may create a distribution certificate in your account.
+
+The upload needs an App Store Connect API key: NANOBOT_ASC_KEY_ID and
+NANOBOT_ASC_ISSUER_ID in Config/Local.xcconfig, and the key itself at
+~/.appstoreconnect/private_keys/AuthKey_<key id>.p8. Without one, the script
+opens the archive in Xcode, where you upload it by hand. It never uses the
+account signed in to Xcode: when xcodebuild can't read that account's token, as
+from a background session or a locked Mac, Xcode 27 forgets the account.
 
     python3 ios/scripts/testflight.py                # archive, then upload for internal testers
     python3 ios/scripts/testflight.py --external     # for a build that outside testers may get
@@ -30,6 +36,7 @@ IOS = Path(__file__).resolve().parent.parent
 BUILD = IOS / "build"
 ARCHIVE = BUILD / "TestFlight.xcarchive"
 PLACEHOLDER = "wiki.nanobot.ios"
+KEYS = Path.home() / ".appstoreconnect" / "private_keys"
 PROJECT = ("-project", "Nanobot.xcodeproj", "-scheme", "Nanobot", "-configuration", "Release",
            "-destination", "generic/platform=iOS")
 
@@ -39,21 +46,33 @@ def run(*cmd: str) -> None:
     subprocess.run(cmd, cwd=IOS, check=True)
 
 
-def bundle_id() -> str:
+def build_settings() -> dict[str, str]:
     shown = subprocess.run(["xcodebuild", *PROJECT, "-showBuildSettings", "-json"],
                            cwd=IOS, capture_output=True, check=True, text=True).stdout
-    return next(each["buildSettings"]["PRODUCT_BUNDLE_IDENTIFIER"]
-                for each in json.loads(shown) if each["target"] == "Nanobot")
+    return next(each["buildSettings"] for each in json.loads(shown) if each["target"] == "Nanobot")
 
 
-def archive(*signing: str) -> None:
+def api_key(settings: dict[str, str]) -> tuple[str, ...]:
+    """The options that sign xcodebuild in with the API key, or nothing if none is set up."""
+    key, issuer = settings.get("NANOBOT_ASC_KEY_ID"), settings.get("NANOBOT_ASC_ISSUER_ID")
+    if not key and not issuer:
+        return ()
+    if not key or not issuer:
+        sys.exit("Config/Local.xcconfig needs both NANOBOT_ASC_KEY_ID and NANOBOT_ASC_ISSUER_ID.")
+    path = KEYS / f"AuthKey_{key}.p8"
+    if not path.is_file():
+        sys.exit(f"The App Store Connect API key is not at {path}.")
+    return ("-authenticationKeyPath", str(path), "-authenticationKeyID", key, "-authenticationKeyIssuerID", issuer)
+
+
+def archive() -> None:
     # TestFlight takes each build number once per version, and only a higher one replaces a build.
     number = datetime.now().strftime("%Y%m%d%H%M")
-    run("xcodebuild", "archive", *PROJECT, "-archivePath", str(ARCHIVE), "-quiet", *signing,
+    run("xcodebuild", "archive", *PROJECT, "-archivePath", str(ARCHIVE), "-quiet",
         f"CURRENT_PROJECT_VERSION={number}")
 
 
-def upload(external: bool) -> None:
+def upload(key: tuple[str, ...], external: bool) -> None:
     options = BUILD / "TestFlightOptions.plist"
     options.write_bytes(plistlib.dumps({
         "method": "app-store-connect",
@@ -63,7 +82,7 @@ def upload(external: bool) -> None:
         "testFlightInternalTestingOnly": not external,
     }))
     run("xcodebuild", "-exportArchive", "-archivePath", str(ARCHIVE),
-        "-exportOptionsPlist", str(options), "-allowProvisioningUpdates")
+        "-exportOptionsPlist", str(options), "-allowProvisioningUpdates", *key)
 
 
 def main() -> int:
@@ -75,11 +94,13 @@ def main() -> int:
     if not shutil.which("xcodegen"):
         sys.exit("XcodeGen generates the Xcode project: brew install xcodegen")
     run("xcodegen", "generate", "--quiet")
-    if (identifier := bundle_id()) == PLACEHOLDER:
+    settings = build_settings()
+    if (identifier := settings["PRODUCT_BUNDLE_IDENTIFIER"]) == PLACEHOLDER:
         sys.exit(f"{PLACEHOLDER} is the project's placeholder, and an upload would tie it to your account for good.\n"
                  "Set your own NANOBOT_BUNDLE_ID in Config/Local.xcconfig.")
+    key = api_key(settings)
     shutil.rmtree(ARCHIVE, ignore_errors=True)
-    archive(*(() if args.archive_only else ("-allowProvisioningUpdates",)))
+    archive()
 
     app = plistlib.loads((ARCHIVE / "Info.plist").read_bytes())["ApplicationProperties"]
     commit = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=IOS, capture_output=True, text=True).stdout.strip()
@@ -87,7 +108,13 @@ def main() -> int:
     if args.archive_only:
         print(f"\nArchived {build} at {ARCHIVE}\n")
         return 0
-    upload(args.external)
+    if not key:
+        run("open", "-a", "Xcode", str(ARCHIVE))
+        choice = "App Store Connect" if args.external else "TestFlight Internal Only"
+        print(f"\nArchived {build}. No API key is set up, so upload it from Xcode's Organizer:\n"
+              f"Distribute App, then {choice}.\n")
+        return 0
+    upload(key, args.external)
     print(f"\nUploaded {build}. App Store Connect lists it under TestFlight once Apple has processed it.\n")
     return 0
 

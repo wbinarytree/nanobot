@@ -22,7 +22,17 @@ Xcode installs only on a phone that shares the Mac's network or cable. To instal
 
 ## TestFlight
 
-`python3 scripts/testflight.py` archives the app and uploads it; `--archive-only` stops before anything reaches Apple. App Store Connect needs an app record with your bundle identifier first. Builds are for internal testers, the people on your App Store Connect team, unless you pass `--external`; Apple reviews those before outside testers get them.
+`python3 scripts/testflight.py` archives the app and uploads it; `--archive-only` stops before anything reaches Apple. App Store Connect needs an app record with your bundle identifier first.
+
+The upload signs in with an App Store Connect API key. Create one under **Users and Access › Integrations** with the **Admin** role, which creating the distribution certificate takes, put the file in `~/.appstoreconnect/private_keys/`, and add its IDs to `Config/Local.xcconfig`:
+
+```
+NANOBOT_ASC_KEY_ID = ABCDE12345
+NANOBOT_ASC_ISSUER_ID = 00000000-0000-0000-0000-000000000000
+```
+
+Without a key, the script opens the archive in Xcode's Organizer, where **Distribute App** uploads it. Neither script uses the account signed in to Xcode: when `xcodebuild -allowProvisioningUpdates` can't read that account's token, as from a background session or a locked Mac, Xcode 27 forgets the account, and every later command fails with "No Accounts" or "Failed to Use Accounts" until you sign in again.
+Builds are for internal testers, the people on your App Store Connect team, unless you pass `--external`; Apple reviews those before outside testers get them.
 
 **Upload only under an identifier of your own.** Apple ties an identifier to the account that first uploads a build with it, and an app that was never released on the App Store can't move to another account. `wiki.nanobot.ios` is a placeholder until the project has an official identifier, so the script refuses it. The official app will be a separate app to its testers: they sign in once more, and their topics are still on the gateway.
 
