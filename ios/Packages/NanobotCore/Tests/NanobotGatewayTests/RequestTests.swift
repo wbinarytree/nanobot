@@ -46,7 +46,7 @@ final class StubServer: URLProtocol, @unchecked Sendable {
 @Suite struct RequestTests {
     private func api(_ base: String) -> GatewayAPI {
         GatewayAPI(
-            endpoint: GatewayEndpoint(baseURL: URL(string: base)!, secret: "the password", clientId: "c"),
+            endpoint: GatewayEndpoint(baseURL: URL(string: base)!, credential: .password("the password"), clientId: "c"),
             session: StubServer.session(), mediaSession: StubServer.session())
     }
 

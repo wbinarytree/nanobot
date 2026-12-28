@@ -56,6 +56,13 @@ public final class LiveGateway: GatewayService {
         _ = try await GatewayAPI(endpoint: endpoint, session: session).bootstrap()
     }
 
+    /// Uses up `invitation` for a sign-in of this device's own.
+    nonisolated public static func pair(
+        _ invitation: PairingInvitation, deviceName: String, model: String, session: URLSession = GatewayAPI.privateSession
+    ) async throws -> SavedGateway {
+        try await Pairing.redeem(invitation, deviceName: deviceName, model: model, session: session)
+    }
+
     public func connect() { socket.connect() }
     public func suspend() { socket.suspend() }
     public func resume() { socket.resume() }

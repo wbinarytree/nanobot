@@ -1,13 +1,15 @@
 import NanobotDesign
 import SwiftUI
 
-/// First run and sign-out: the gateway address and WebUI password.
+/// First run and sign-out: scan the gateway's code, or type its address and WebUI password.
 struct ConnectView: View {
     private enum Field { case address, password }
 
     let app: AppStore
     @State private var address: String
     @State private var password = ""
+    @State private var showsForm = false
+    @State private var isScanning = false
     @FocusState private var focus: Field?
 
     init(app: AppStore) {
@@ -21,12 +23,23 @@ struct ConnectView: View {
             ScrollView {
                 VStack(spacing: 32) {
                     hero
-                    form
-                    Text("Use the address and password of your nanobot WebUI. With Tailscale, that's your computer's MagicDNS name.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 12)
+                    VStack(spacing: 16) {
+                        scan
+                        if let error = app.signInError { problem(error) }
+                        if showsForm {
+                            form.transition(.opacity.combined(with: .move(edge: .top)))
+                        } else {
+                            Button("Use address and password") { showsForm = true }
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(minHeight: 44)
+                                .contentShape(.rect)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .animation(.snappy, value: app.signInError)
+                    .animation(.snappy, value: showsForm)
+                    .sensoryFeedback(.error, trigger: app.signInError) { _, now in now != nil }
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 56)
@@ -36,6 +49,46 @@ struct ConnectView: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
         }
+        .sheet(isPresented: $isScanning) {
+            PairingScanner { invitation in Task { await app.pair(with: invitation) } }
+        }
+    }
+
+    private var scan: some View {
+        VStack(spacing: 12) {
+            Button {
+                focus = nil
+                app.signInError = nil
+                isScanning = true
+            } label: {
+                HStack(spacing: 10) {
+                    if app.isSigningIn, !showsForm { ProgressView().tint(Palette.canvas) } else { Image(systemName: "qrcode.viewfinder") }
+                    Text(app.isSigningIn && !showsForm ? "Connecting…" : "Scan QR Code")
+                }
+                .font(.headline)
+                // The button is ink, which is light at night, where its own label would stay white.
+                .foregroundStyle(Palette.canvas)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .disabled(app.isSigningIn)
+            Text("In the WebUI on your computer, open Settings\u{a0}›\u{a0}System and choose Show\u{a0}QR\u{a0}code.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+        }
+    }
+
+    private func problem(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.circle.fill")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Palette.danger)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var hero: some View {
@@ -81,30 +134,25 @@ struct ConnectView: View {
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
 
-            if let error = app.signInError {
-                Label(error, systemImage: "exclamationmark.circle.fill")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Palette.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-
             Button(action: connect) {
                 HStack(spacing: 10) {
-                    if app.isSigningIn { ProgressView().tint(.white) }
+                    if app.isSigningIn { ProgressView() }
                     Text(app.isSigningIn ? "Connecting…" : "Connect")
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.glass)
             .controlSize(.large)
             .disabled(app.isSigningIn || address.isEmpty || password.isEmpty)
+
+            Text("The address and password of your WebUI. With Tailscale, that's your computer's MagicDNS name.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
         }
-        .animation(.snappy, value: app.signInError)
-        .sensoryFeedback(.error, trigger: app.signInError) { _, now in now != nil }
     }
 
     private func field<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {

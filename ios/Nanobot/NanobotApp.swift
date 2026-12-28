@@ -62,6 +62,10 @@ extension AppEnvironment {
         AppEnvironment(
             credentials: credentials,
             verify: { try await LiveGateway.verify($0) },
+            pair: { invitation in
+                let (name, model) = await (UIDevice.current.name, UIDevice.current.model)
+                return try await LiveGateway.pair(invitation, deviceName: name, model: model)
+            },
             makeGateway: { LiveGateway(endpoint: $0) }
         )
     }
@@ -73,6 +77,7 @@ private func makeAppStore() -> AppStore {
     #if DEBUG
     // Simulator and UI-test runs skip the form, and never touch the Keychain.
     let environment = ProcessInfo.processInfo.environment
+    if environment["NANOBOT_DEMO"] == "signed-out" { return AppStore(environment: .demo) }
     if environment["NANOBOT_DEMO"] != nil {
         let app = AppStore(gateway: DemoGateway(), environment: .demo)
         app.workspace?.selection = environment["NANOBOT_DEMO_CHAT"]
@@ -81,7 +86,7 @@ private func makeAppStore() -> AppStore {
     if let address = environment["NANOBOT_GATEWAY_URL"], let password = environment["NANOBOT_GATEWAY_PASSWORD"],
        let url = GatewayEndpoint.baseURL(from: address) {
         let credentials = InMemoryCredentialStore(
-            saved: SavedGateway(baseURL: url, password: password), clientId: KeychainCredentialStore().clientId)
+            saved: SavedGateway(baseURL: url, credential: .password(password)), clientId: KeychainCredentialStore().clientId)
         return AppStore(environment: .live(credentials: credentials))
     }
     #endif
