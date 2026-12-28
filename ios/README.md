@@ -18,7 +18,7 @@ NANOBOT_BUNDLE_ID = com.example.nanobot   // your own; needed for TestFlight
 
 A team picked under **Signing & Capabilities** instead lasts only until the next `xcodegen`.
 
-Xcode installs only on a phone that shares the Mac's network or cable. To install where the phone reaches the Mac only over Tailscale, run `python3 scripts/tailnet_install.py`: it builds a development-signed app and serves an install page at `https://<this-mac>.<tailnet>.ts.net:8443/` until the phone has downloaded it. Open the page in Safari on the phone and tap **Install**. The phone must already be in your team's development profile, which any earlier Xcode install takes care of.
+Xcode installs only on a phone that shares the Mac's network or cable. To install where the phone reaches the Mac only over Tailscale, run `python3 scripts/tailnet_install.py`: it builds a development-signed app, **nanobot debug**, with an identifier of its own so that it can sit next to the one from TestFlight, and serves an install page at `https://<this-mac>.<tailnet>.ts.net:8443/` until the phone has downloaded it. Open the page in Safari on the phone and tap **Install**. The phone must already be in your team's development profile, which any earlier Xcode install takes care of.
 
 ## TestFlight
 
