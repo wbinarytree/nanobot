@@ -65,17 +65,19 @@ def build() -> None:
         sys.exit("XcodeGen generates the Xcode project: brew install xcodegen")
     shutil.rmtree(SERVED, ignore_errors=True)
     run("xcodegen", "generate", "--quiet")
+    # Never -allowProvisioningUpdates: when xcodebuild can't read the token of the account signed in to
+    # Xcode, as from a background session or a locked Mac, Xcode 27 forgets the account.
     # A fresh build number lets the phone replace the app it already has.
     number = datetime.now().strftime("%Y%m%d%H%M")
     run("xcodebuild", "archive", "-project", "Nanobot.xcodeproj", "-scheme", "Nanobot",
         "-configuration", "Release", "-destination", "generic/platform=iOS",
-        "-archivePath", str(ARCHIVE), "-allowProvisioningUpdates", "-quiet",
+        "-archivePath", str(ARCHIVE), "-quiet",
         f"CURRENT_PROJECT_VERSION={number}")
     SERVED.mkdir(parents=True)
     options = BUILD / "ExportOptions.plist"
     options.write_bytes(plistlib.dumps({"method": "debugging", "signingStyle": "automatic"}))
     run("xcodebuild", "-exportArchive", "-archivePath", str(ARCHIVE), "-exportPath", str(SERVED),
-        "-exportOptionsPlist", str(options), "-allowProvisioningUpdates", "-quiet")
+        "-exportOptionsPlist", str(options), "-quiet")
 
 
 def write_pages(base: str) -> str:
